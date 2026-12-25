@@ -1,0 +1,69 @@
+import sqlite3
+
+import pytest
+
+import database
+
+
+@pytest.fixture
+def db_temporal(tmp_path):
+    return tmp_path / "pruebas.db"
+
+
+def test_calculo_total_salida():
+    assert database.calcular_total_salida(750, 85, 65) == pytest.approx(900)
+
+
+def test_diferencia_recepcion():
+    assert database.calcular_diferencia_recepcion(1000, 980) == -20
+    assert database.calcular_diferencia_recepcion(800, 800) == 0
+
+
+def test_guardar_consumo_nucleo_3(db_temporal):
+    database.crear_tablas(db_temporal)
+    datos = {
+        "mes": "2026-12",
+        "fecha": "2026-12-25",
+        "tipo_nucleo": "Núcleo 3",
+        "carbonato_calcio_kg": 600,
+        "dolomita_kg": 0,
+        "melaza_kg": 80,
+        "lignosulfonato_kg": 20,
+        "oxido_magnesio_kg": 15,
+        "yeso_kg": 30,
+        "agua_l": 100,
+        "observaciones": "Prueba Núcleo 3",
+    }
+    database.guardar_consumo(datos, db_temporal)
+
+    with sqlite3.connect(db_temporal) as connection:
+        fila = connection.execute(
+            "SELECT tipo_nucleo, carbonato_calcio_kg, agua_l "
+            "FROM consumo_materias_primas"
+        ).fetchone()
+    assert fila == ("Núcleo 3", 600, 100)
+
+
+def test_guardar_consumo_nucleo_5(db_temporal):
+    database.crear_tablas(db_temporal)
+    datos = {
+        "mes": "2026-12",
+        "fecha": "2026-12-25",
+        "tipo_nucleo": "Núcleo 5",
+        "carbonato_calcio_kg": 0,
+        "dolomita_kg": 650,
+        "melaza_kg": 70,
+        "lignosulfonato_kg": 18,
+        "oxido_magnesio_kg": 12,
+        "yeso_kg": 25,
+        "agua_l": 120,
+        "observaciones": "Prueba Núcleo 5",
+    }
+    database.guardar_consumo(datos, db_temporal)
+
+    with sqlite3.connect(db_temporal) as connection:
+        fila = connection.execute(
+            "SELECT tipo_nucleo, dolomita_kg, agua_l "
+            "FROM consumo_materias_primas"
+        ).fetchone()
+    assert fila == ("Núcleo 5", 650, 120)
