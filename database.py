@@ -3,6 +3,7 @@
 import os
 import sqlite3
 import hashlib
+import unicodedata
 from pathlib import Path
 
 from sqlalchemy import create_engine, text
@@ -381,10 +382,17 @@ def calcular_merma_molienda(entrada_kg, molido_kg):
 def calcular_saldo_almacen(recepciones, consumos):
     """Saldo por materia prima = recibidos en recepciones - consumos registrados."""
     saldos = {nombre: 0.0 for nombre, _, _ in MATERIAS_PRIMAS}
+
+    def normalizar(nombre):
+        texto = unicodedata.normalize("NFKD", str(nombre or "")).strip().lower()
+        return "".join(caracter for caracter in texto if not unicodedata.combining(caracter))
+
+    canonicos = {normalizar(nombre): nombre for nombre, _, _ in MATERIAS_PRIMAS}
+
     for recepcion in recepciones:
-        nombre = recepcion.get("materia_prima")
-        if nombre in saldos:
-            saldos[nombre] += float(recepcion.get("cantidad_recibida") or 0)
+        nombre_real = canonicos.get(normalizar(recepcion.get("materia_prima")))
+        if nombre_real:
+            saldos[nombre_real] += float(recepcion.get("cantidad_recibida") or 0)
     for consumo in consumos:
         for nombre, campo, _ in MATERIAS_PRIMAS:
             saldos[nombre] -= float(consumo.get(campo) or 0)
@@ -469,27 +477,53 @@ def guardar_solicitud_multiples(num_lote, tipo_nucleo, fecha_solicitud,
 def recibir_solicitud(num_lote, cantidades_recibidas, fecha_entrega,
                       entrega_almacen, recibe_granulacion, db_path=None):
     """Actualiza las filas pendientes de un lote con cantidades reales recibidas."""
+    def normalizar(nombre):
+        texto = unicodedata.normalize("NFKD", str(nombre or "")).strip().lower()
+        return "".join(caracter for caracter in texto if not unicodedata.combining(caracter))
+
     with get_connection(db_path) as connection:
-        for nombre, cantidad in cantidades_recibidas.items():
-            cantidad_real = float(cantidad)
+        cantidades_normalizadas = {
+            normalizar(nombre): float(cantidad)
+            for nombre, cantidad in cantidades_recibidas.items()
+        }
+        if usar_postgresql(db_path):
+            filas = connection.execute(
+                text("""SELECT id, materia_prima FROM recepciones_almacen
+                        WHERE num_formato=:lote AND estado='Solicitado'"""),
+                {"lote": num_lote},
+            ).mappings().all()
+        else:
+            filas = connection.execute(
+                """SELECT id, materia_prima FROM recepciones_almacen
+                   WHERE num_formato=? AND estado='Solicitado'""",
+                (num_lote,),
+            ).fetchall()
+
+        for fila in filas:
+            id_fila = fila["id"]
+            nombre_normalizado = normalizar(
+                fila["materia_prima"] if hasattr(fila, "keys") else fila[1]
+            )
+            if nombre_normalizado not in cantidades_normalizadas:
+                continue
+            cantidad_real = cantidades_normalizadas[nombre_normalizado]
             if usar_postgresql(db_path):
                 connection.execute(text("""UPDATE recepciones_almacen
                     SET cantidad_recibida=:cantidad, fecha_entrega=:fecha_entrega,
                         entrega_almacen=:entrega, recibe_granulacion=:recibe,
                         estado='Recibido', observaciones='Recepción registrada'
-                    WHERE num_formato=:lote AND materia_prima=:materia
-                      AND estado='Solicitado'"""),
+                    WHERE id=:id_fila"""),
                     {"cantidad":cantidad_real,"fecha_entrega":str(fecha_entrega),
                      "entrega":entrega_almacen,"recibe":recibe_granulacion,
-                     "lote":num_lote,"materia":nombre})
+                     "id_fila":id_fila})
             else:
                 connection.execute("""UPDATE recepciones_almacen
                     SET cantidad_recibida=?, fecha_entrega=?,
                         entrega_almacen=?, recibe_granulacion=?,
                         estado='Recibido', observaciones='Recepción registrada'
-                    WHERE num_formato=? AND materia_prima=? AND estado='Solicitado'""",
+                    WHERE id=?""",
                     (cantidad_real,str(fecha_entrega),entrega_almacen,
-                     recibe_granulacion,num_lote,nombre))
+                     recibe_granulacion,id_fila))
         if usar_postgresql(db_path):
             connection.commit()
 

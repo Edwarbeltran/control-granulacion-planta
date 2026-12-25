@@ -289,3 +289,50 @@ def test_guardar_filas_editadas_actualiza_y_elimina(db_temporal):
     )
     assert eliminados
     assert database.listar_consumos(db_path=db_temporal) == []
+
+
+def test_inventario_normaliza_materias_primas():
+    recepciones = [
+        {"materia_prima": "  ÓXIDO DE MAGNESIO ", "cantidad_recibida": 100},
+        {"materia_prima": "carbonato de calcio", "cantidad_recibida": 500},
+    ]
+    consumos = [
+        {
+            "oxido_magnesio_kg": 25,
+            "carbonato_calcio_kg": 100,
+        }
+    ]
+
+    saldos = database.calcular_saldo_almacen(recepciones, consumos)
+
+    assert saldos["Óxido de magnesio"] == 75
+    assert saldos["Carbonato de calcio"] == 400
+
+
+def test_recepcion_actualiza_cantidad_recibida(db_temporal):
+    database.crear_tablas(db_temporal)
+    database.guardar_solicitud_multiples(
+        "LOTE-UNICO",
+        "Núcleo 3",
+        "2026-12-25",
+        "Operador",
+        {"Óxido de magnesio": 80},
+        db_temporal,
+    )
+
+    database.recibir_solicitud(
+        "LOTE-UNICO",
+        {"  OXIDO DE MAGNESIO  ": 75},
+        "2026-12-26",
+        "Almacén",
+        "Granulación",
+        db_temporal,
+    )
+
+    registros = database.listar_recepciones(db_path=db_temporal)
+    recibida = next(
+        fila for fila in registros
+        if fila["num_formato"] == "LOTE-UNICO"
+    )
+    assert recibida["cantidad_recibida"] == 75
+    assert recibida["estado"] == "Recibido"

@@ -253,16 +253,25 @@ with pestañas[0]:
     tarjeta_cols = st.columns(4)
     for indice, (nombre, _, unidad) in enumerate(database.MATERIAS_PRIMAS):
         with tarjeta_cols[indice % 4]:
-            alerta = "⚠️ " if saldos[nombre] <= 0 else ""
-            st.metric(f"{alerta}{nombre}", f"{saldos[nombre]:,.2f} {unidad}")
+            st.metric(nombre, f"{saldos[nombre]:,.2f} {unidad}")
 
     df_kardex = pd.DataFrame([
         {"Materia prima": nombre, "Saldo disponible": saldos[nombre], "Unidad": unidad}
         for nombre, _, unidad in database.MATERIAS_PRIMAS
     ])
     st.dataframe(df_kardex, use_container_width=True, hide_index=True)
-    for nombre in df_kardex.loc[df_kardex["Saldo disponible"] <= 0, "Materia prima"]:
-        st.warning(f"⚠️ {nombre}: disponible en 0 o negativo.")
+    materias_con_deficit = [
+        nombre for nombre, saldo in saldos.items()
+        if saldo < 0
+    ]
+    if materias_con_deficit:
+        st.warning(
+            "Déficit de inventario: "
+            + ", ".join(
+                f"{nombre} ({saldos[nombre]:,.2f})"
+                for nombre in materias_con_deficit
+            )
+        )
 
     st.markdown("### B — 📝 Sub-formato 1: Solicitud de Pedido a Almacén")
     tipo_solicitud = st.selectbox("Tipo de núcleo", ["Núcleo 3", "Núcleo 5", "Todas las materias primas"], key="tipo_solicitud")
