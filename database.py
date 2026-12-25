@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+import hashlib
 from pathlib import Path
 
 from sqlalchemy import create_engine, text
@@ -28,6 +29,16 @@ COMPOSICION_NUCLEOS = {
         ("agua_l", "Agua (L)"),
     ],
 }
+
+MATERIAS_PRIMAS = [
+    ("Carbonato de calcio", "carbonato_calcio_kg", "kg"),
+    ("Dolomita", "dolomita_kg", "kg"),
+    ("Melaza", "melaza_kg", "kg"),
+    ("Lignosulfonato", "lignosulfonato_kg", "kg"),
+    ("Óxido de magnesio", "oxido_magnesio_kg", "kg"),
+    ("Yeso", "yeso_kg", "kg"),
+    ("Agua", "agua_l", "L"),
+]
 
 _pg_engine = None
 
@@ -129,6 +140,28 @@ def crear_tablas(db_path=None):
                     observaciones TEXT, firma_operador TEXT, firma_supervisor TEXT
                 )
             """))
+            connection.execute(text("""
+                CREATE TABLE IF NOT EXISTS produccion_molienda (
+                    id BIGSERIAL PRIMARY KEY, fecha TEXT NOT NULL,
+                    turno TEXT NOT NULL, numero_lote TEXT NOT NULL,
+                    operador TEXT NOT NULL, materia_prima TEXT NOT NULL,
+                    entrada_kg DOUBLE PRECISION NOT NULL, molido_kg DOUBLE PRECISION NOT NULL,
+                    merma_kg DOUBLE PRECISION NOT NULL, rendimiento_pct DOUBLE PRECISION NOT NULL,
+                    hora_inicio TEXT NOT NULL, hora_fin TEXT NOT NULL, observaciones TEXT
+                )
+            """))
+            connection.execute(text("""
+                CREATE TABLE IF NOT EXISTS operadores (
+                    id BIGSERIAL PRIMARY KEY, codigo TEXT UNIQUE NOT NULL,
+                    nombre_completo TEXT NOT NULL, area TEXT NOT NULL, activo BOOLEAN NOT NULL DEFAULT TRUE
+                )
+            """))
+            connection.execute(text("""
+                CREATE TABLE IF NOT EXISTS usuarios (
+                    id BIGSERIAL PRIMARY KEY, username TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL, rol TEXT NOT NULL
+                )
+            """))
             connection.commit()
         return
 
@@ -160,6 +193,23 @@ def crear_tablas(db_path=None):
                 temp_quemador_c REAL NOT NULL, producto_estandar_kg REAL NOT NULL,
                 fino_kg REAL NOT NULL, grueso_kg REAL NOT NULL, total_salida_kg REAL NOT NULL,
                 observaciones TEXT, firma_operador TEXT, firma_supervisor TEXT
+            );
+            CREATE TABLE IF NOT EXISTS produccion_molienda (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL,
+                turno TEXT NOT NULL, numero_lote TEXT NOT NULL,
+                operador TEXT NOT NULL, materia_prima TEXT NOT NULL,
+                entrada_kg REAL NOT NULL, molido_kg REAL NOT NULL,
+                merma_kg REAL NOT NULL, rendimiento_pct REAL NOT NULL,
+                hora_inicio TEXT NOT NULL, hora_fin TEXT NOT NULL, observaciones TEXT
+            );
+            CREATE TABLE IF NOT EXISTS operadores (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, codigo TEXT UNIQUE NOT NULL,
+                nombre_completo TEXT NOT NULL, area TEXT NOT NULL,
+                activo INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE IF NOT EXISTS usuarios (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL, rol TEXT NOT NULL
             );
         """)
         columnas = {
@@ -301,6 +351,27 @@ def calcular_porcentajes_produccion(producto_estandar, fino, grueso):
     }
 
 
+def calcular_merma_molienda(entrada_kg, molido_kg):
+    entrada = float(entrada_kg)
+    molido = float(molido_kg)
+    merma = entrada - molido
+    rendimiento = (molido / entrada * 100) if entrada else 0.0
+    return merma, rendimiento
+
+
+def calcular_saldo_almacen(recepciones, consumos):
+    """Saldo por materia prima = recibidos en recepciones - consumos registrados."""
+    saldos = {nombre: 0.0 for nombre, _, _ in MATERIAS_PRIMAS}
+    for recepcion in recepciones:
+        nombre = recepcion.get("materia_prima")
+        if nombre in saldos:
+            saldos[nombre] += float(recepcion.get("cantidad_recibida") or 0)
+    for consumo in consumos:
+        for nombre, campo, _ in MATERIAS_PRIMAS:
+            saldos[nombre] -= float(consumo.get(campo) or 0)
+    return saldos
+
+
 def calcular_dias_entrega(fecha_solicitud, fecha_entrega):
     """Calcula días transcurridos entre solicitud y entrega."""
     inicio = fecha_solicitud
@@ -372,6 +443,128 @@ def guardar_produccion(datos, db_path=None):
         connection.execute(text(sql), datos) if usar_postgresql(db_path) else connection.execute(sql, datos)
         if usar_postgresql(db_path):
             connection.commit()
+
+
+def sembrar_operadores_y_usuarios(db_path=None):
+    crear_tablas(db_path)
+    with get_connection(db_path) as connection:
+        if usar_postgresql(db_path):
+            usuarios = [
+                ("admin", hashlib.sha256("admin123".encode()).hexdigest(), "admin"),
+                ("planta", hashlib.sha256("planta123".encode()).hexdigest(), "planta"),
+            ]
+            if connection.execute(text("SELECT COUNT(*) FROM operadores")).scalar_one() == 0:
+                connection.execute(text("""INSERT INTO operadores
+                    (codigo, nombre_completo, area, activo)
+                    VALUES (:codigo, :nombre, :area, TRUE)"""), [
+                    {"codigo":"OP-001","nombre":"Operador Ejemplo 1","area":"Granulación"},
+                    {"codigo":"OP-002","nombre":"Operador Ejemplo 2","area":"Granulación"},
+                    {"codigo":"OP-003","nombre":"Operador Ejemplo 3","area":"Molienda"},
+                    {"codigo":"OP-004","nombre":"Operador Ejemplo 4","area":"Molienda"},
+                ])
+            for username, password_hash, rol in usuarios:
+                connection.execute(text("""INSERT INTO usuarios (username, password_hash, rol)
+                    VALUES (:username, :password_hash, :rol)
+                    ON CONFLICT (username) DO NOTHING"""),
+                    {"username":username, "password_hash":password_hash, "rol":rol})
+            connection.commit()
+        else:
+            if connection.execute("SELECT COUNT(*) FROM operadores").fetchone()[0] == 0:
+                connection.executemany(
+                    "INSERT INTO operadores (codigo, nombre_completo, area, activo) VALUES (?, ?, ?, 1)",
+                    [
+                        ("OP-001","Operador Ejemplo 1","Granulación"),
+                        ("OP-002","Operador Ejemplo 2","Granulación"),
+                        ("OP-003","Operador Ejemplo 3","Molienda"),
+                        ("OP-004","Operador Ejemplo 4","Molienda"),
+                    ],
+                )
+            usuarios = [
+                ("admin", hashlib.sha256("admin123".encode()).hexdigest(), "admin"),
+                ("planta", hashlib.sha256("planta123".encode()).hexdigest(), "planta"),
+            ]
+            for usuario in usuarios:
+                connection.execute(
+                    "INSERT OR IGNORE INTO usuarios (username, password_hash, rol) VALUES (?, ?, ?)",
+                    usuario,
+                )
+
+
+def autenticar_usuario(username, password, db_path=None):
+    password_hash = hashlib.sha256(password.encode()).hexdigest()
+    with get_connection(db_path) as connection:
+        if usar_postgresql(db_path):
+            fila = connection.execute(
+                text("SELECT rol FROM usuarios WHERE username=:u AND password_hash=:p"),
+                {"u": username, "p": password_hash},
+            ).first()
+        else:
+            fila = connection.execute(
+                "SELECT rol FROM usuarios WHERE username=? AND password_hash=?",
+                (username, password_hash),
+            ).fetchone()
+        return dict(fila._mapping) if fila is not None and hasattr(fila, "_mapping") else (
+            {"rol": fila[0]} if fila is not None else None
+        )
+
+
+def listar_operadores(area=None, db_path=None):
+    with get_connection(db_path) as connection:
+        if usar_postgresql(db_path):
+            if area:
+                filas = connection.execute(
+                    text("SELECT * FROM operadores WHERE activo=TRUE AND area=:area ORDER BY nombre_completo"),
+                    {"area": area},
+                ).mappings().all()
+            else:
+                filas = connection.execute(
+                    text("SELECT * FROM operadores WHERE activo=TRUE ORDER BY nombre_completo")
+                ).mappings().all()
+            return [dict(fila) for fila in filas]
+        query = "SELECT * FROM operadores WHERE activo=1"
+        params = []
+        if area:
+            query += " AND area=?"
+            params.append(area)
+        query += " ORDER BY nombre_completo"
+        return [dict(fila) for fila in connection.execute(query, params).fetchall()]
+
+
+def agregar_operador(codigo, nombre_completo, area, db_path=None):
+    with get_connection(db_path) as connection:
+        if usar_postgresql(db_path):
+            connection.execute(text("""INSERT INTO operadores
+                (codigo, nombre_completo, area, activo)
+                VALUES (:codigo, :nombre, :area, TRUE)
+                ON CONFLICT (codigo) DO NOTHING"""),
+                {"codigo":codigo, "nombre":nombre_completo, "area":area})
+            connection.commit()
+        else:
+            connection.execute(
+                "INSERT OR IGNORE INTO operadores (codigo, nombre_completo, area, activo) VALUES (?, ?, ?, 1)",
+                (codigo, nombre_completo, area),
+            )
+
+
+def guardar_molienda(datos, db_path=None):
+    with get_connection(db_path) as connection:
+        sql = """INSERT INTO produccion_molienda
+            (fecha, turno, numero_lote, operador, materia_prima, entrada_kg, molido_kg,
+             merma_kg, rendimiento_pct, hora_inicio, hora_fin, observaciones)
+            VALUES (:fecha, :turno, :numero_lote, :operador, :materia_prima, :entrada_kg,
+                    :molido_kg, :merma_kg, :rendimiento_pct, :hora_inicio, :hora_fin, :observaciones)"""
+        connection.execute(text(sql), datos) if usar_postgresql(db_path) else connection.execute(sql, datos)
+        if usar_postgresql(db_path):
+            connection.commit()
+
+
+def listar_molienda(db_path=None):
+    with get_connection(db_path) as connection:
+        query = "SELECT * FROM produccion_molienda ORDER BY fecha DESC, id DESC"
+        if usar_postgresql(db_path):
+            filas = connection.execute(text(query)).mappings().all()
+            return [dict(fila) for fila in filas]
+        return [dict(fila) for fila in connection.execute(query).fetchall()]
 
 
 def listar_recepciones(mes=None, tipo_nucleo=None, db_path=None):
@@ -452,6 +645,7 @@ def eliminar_por_id(tabla, id_registro, db_path=None):
         "recepciones_almacen",
         "consumo_materias_primas",
         "produccion_turno",
+        "produccion_molienda",
     }
     if tabla not in tablas_permitidas:
         raise ValueError("Tabla no permitida para eliminación.")

@@ -126,3 +126,64 @@ def test_materias_primas_dinamicas_por_nucleo():
     assert "Dolomita (kg)" not in etiquetas_n3
     assert "Dolomita (kg)" in etiquetas_n5
     assert "Carbonato de calcio (kg)" not in etiquetas_n5
+
+
+def test_saldo_inventario_almacen():
+    recepciones = [
+        {"materia_prima": "Carbonato de calcio", "cantidad_recibida": 1000},
+        {"materia_prima": "Dolomita", "cantidad_recibida": 800},
+    ]
+    consumos = [
+        {"carbonato_calcio_kg": 620, "dolomita_kg": 680},
+    ]
+    saldos = database.calcular_saldo_almacen(recepciones, consumos)
+    assert saldos["Carbonato de calcio"] == 380
+    assert saldos["Dolomita"] == 120
+
+
+def test_solicitud_multiple_guarda_varias_materias(db_temporal):
+    database.crear_tablas(db_temporal)
+    solicitudes = [
+        {"materia_prima": "Carbonato de calcio", "cantidad_solicitada": 500, "cantidad_recibida": 480},
+        {"materia_prima": "Melaza", "cantidad_solicitada": 100, "cantidad_recibida": 100},
+    ]
+    for item in solicitudes:
+        database.guardar_recepcion({
+            "num_formato": "LOTE-TEST", "mes": "2026-12", "fecha": "2026-12-25",
+            "turno": "Mañana", "tipo_nucleo": "Núcleo 3",
+            "materia_prima": item["materia_prima"], "unidad": "kg",
+            "cantidad_solicitada": item["cantidad_solicitada"],
+            "cantidad_recibida": item["cantidad_recibida"],
+            "lote_remision": "", "entrega_almacen": "Almacén",
+            "recibe_granulacion": "Granulación", "observaciones": "Solicitud múltiple",
+            "fecha_solicitud": "2026-12-25", "fecha_entrega": "2026-12-25",
+        }, db_temporal)
+
+    registros = database.listar_recepciones(db_path=db_temporal)
+    assert len(registros) == 2
+    assert {r["materia_prima"] for r in registros} == {"Carbonato de calcio", "Melaza"}
+
+
+def test_calculo_molienda():
+    merma, rendimiento = database.calcular_merma_molienda(1000, 920)
+    assert merma == 80
+    assert rendimiento == pytest.approx(92)
+
+
+def test_guardar_molienda(db_temporal):
+    database.crear_tablas(db_temporal)
+    database.guardar_molienda({
+        "fecha": "2026-12-25", "turno": "Mañana", "numero_lote": "ML-001",
+        "operador": "OP-001 - Operador Ejemplo 1", "materia_prima": "Dolomita",
+        "entrada_kg": 1000, "molido_kg": 920, "merma_kg": 80,
+        "rendimiento_pct": 92, "hora_inicio": "06:00", "hora_fin": "14:00",
+        "observaciones": "Prueba",
+    }, db_temporal)
+    assert len(database.listar_molienda(db_temporal)) == 1
+
+
+def test_autenticacion_sha256(db_temporal):
+    database.sembrar_operadores_y_usuarios(db_temporal)
+    assert database.autenticar_usuario("admin", "admin123", db_temporal)["rol"] == "admin"
+    assert database.autenticar_usuario("planta", "planta123", db_temporal)["rol"] == "planta"
+    assert database.autenticar_usuario("planta", "incorrecta", db_temporal) is None

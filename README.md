@@ -8,6 +8,11 @@ genéricos y no contiene información confidencial.
 
 ## Módulos
 
+- **Almacén de Granulación:** inventario/Kardex automático y solicitud múltiple.
+- **Consumo de Materias Primas:** composición dinámica por núcleo.
+- **Producción de Granulación y Molienda:** registros operativos y porcentajes.
+- **Asistente IA y Gráficos:** resumen ejecutivo basado en los datos locales.
+
 1. **Recepción Almacén -> Granulación:** registra formato, turno, núcleo,
    materia prima, unidad, cantidades, remisión, responsables y observaciones.
    Advierte cuando la cantidad recibida es menor que la solicitada.

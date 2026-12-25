@@ -2,3 +2,5 @@ streamlit
 pytest
 psycopg2-binary
 sqlalchemy
+openpyxl
+fpdf2

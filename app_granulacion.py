@@ -1,374 +1,419 @@
 import datetime
+from io import BytesIO
 
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
+from fpdf import FPDF
+from openpyxl import Workbook
 
 import database
 
 
-st.set_page_config(
-    page_title="Control de Granulación",
-    page_icon="🏭",
-    layout="wide",
-)
-
+st.set_page_config(page_title="Control de Granulación", page_icon="🏭", layout="wide")
 database.crear_tablas()
 database.sembrar_datos_demo()
+database.sembrar_operadores_y_usuarios()
 
 
-st.markdown(
-    """
-    <style>
-    .stApp, [data-testid="stAppViewContainer"],
-    [data-testid="stMain"], [data-testid="stMainBlockContainer"] {
-        background-color: #F8FAFC;
-        color: #0F172A;
-    }
-    [data-testid="stHeader"] { background-color: #1B4332; }
-    h1, h2, h3, h4, h5, h6, p, span, div, label,
-    [data-testid="stMarkdownContainer"],
-    [data-testid="stMetricLabel"],
-    [data-testid="stMetricValue"],
-    [data-testid="stMetricDelta"] { color: #0F172A !important; }
-    [data-testid="stMetric"] {
-        background-color: #FFFFFF; border: 1px solid #CBD5E1;
-        border-radius: 0.5rem; padding: 1rem; color: #0F172A;
-    }
-    .stTabs [data-baseweb="tab"] {
-        color: #0F172A; background-color: #FFFFFF;
-    }
-    .stTabs [aria-selected="true"], .stTabs [aria-selected="true"] * {
-        color: #FFFFFF !important; background-color: #1B4332;
-    }
-    .stButton button, .stDownloadButton button {
-        background-color: #1B4332; color: #FFFFFF !important;
-        border: 1px solid #1B4332;
-    }
-    .stButton button *, .stDownloadButton button * { color: #FFFFFF !important; }
-    button[kind="secondary"]:has(div[data-testid="stMarkdownContainer"]) {}
-    div[data-testid="stAlert"] p, div[data-testid="stAlert"] span,
-    div[data-testid="stAlert"] div { color: #0F172A !important; }
-    input, textarea, [data-baseweb="input"] input,
-    [data-baseweb="textarea"] textarea, [data-baseweb="select"] span {
-        color: #0F172A !important; background-color: #FFFFFF !important;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+st.markdown("""
+<style>
+.stApp,[data-testid="stAppViewContainer"],[data-testid="stMain"],[data-testid="stMainBlockContainer"]{background:#F8FAFC;color:#0F172A}
+[data-testid="stHeader"]{background:#1B4332}
+h1,h2,h3,h4,h5,h6,p,span,div,label,[data-testid="stMetricLabel"],[data-testid="stMetricValue"]{color:#0F172A!important}
+[data-testid="stMetric"]{background:#FFFFFF;border:1px solid #CBD5E1;border-radius:.5rem;padding:1rem}
+.stTabs [data-baseweb="tab"]{color:#0F172A;background:#FFFFFF}
+.stTabs [aria-selected="true"],.stTabs [aria-selected="true"] *{color:#FFFFFF!important;background:#1B4332}
+.stButton button,.stDownloadButton button{background:#1B4332!important;color:#FFFFFF!important;border:1px solid #1B4332}
+.stButton button *,.stDownloadButton button *{color:#FFFFFF!important}
+input,textarea,[data-baseweb="input"] input,[data-baseweb="textarea"] textarea,[data-baseweb="select"] span{color:#0F172A!important;background:#FFFFFF!important}
+</style>
+""", unsafe_allow_html=True)
 
-# Intercepta Enter únicamente dentro de casillas; mueve el foco como Tab.
-# El guardado depende exclusivamente de los botones visibles con icono de disco.
-components.html(
-    """
-    <script>
-    (function () {
-      function interceptar() {
-        const root = window.parent.document;
-        const casillas = Array.from(root.querySelectorAll(
-          'input[type="text"], input[type="number"]'
-        ));
-        casillas.forEach(function (casilla) {
-          if (casilla.dataset.enterTabConfigurado === 'si') return;
-          casilla.dataset.enterTabConfigurado = 'si';
-          casilla.addEventListener('keydown', function (evento) {
-            if (evento.key === 'Enter') {
-              evento.preventDefault();
-              evento.stopPropagation();
-              const visibles = Array.from(root.querySelectorAll(
-                'input[type="text"], input[type="number"]'
-              )).filter(function (item) {
-                return item.offsetParent !== null;
-              });
-              const indice = visibles.indexOf(casilla);
-              if (indice >= 0 && visibles[indice + 1]) {
-                visibles[indice + 1].focus();
-              }
-            }
-          });
-        });
-      }
-      interceptar();
-      setInterval(interceptar, 500);
-    })();
-    </script>
-    """,
-    height=0,
-)
+components.html("""
+<script>
+(function(){
+ const aplicar=()=>{const r=window.parent.document;const i=[...r.querySelectorAll('input[type="text"],input[type="number"]')];
+ i.forEach(x=>{if(x.dataset.enterTab)return;x.dataset.enterTab='1';x.addEventListener('keydown',e=>{
+ if(e.key==='Enter'){e.preventDefault();e.stopPropagation();const v=i.filter(y=>y.offsetParent!==null);const n=v.indexOf(x);if(n>=0&&v[n+1])v[n+1].focus();}
+ })})};aplicar();setInterval(aplicar,500);
+})();
+</script>
+""", height=0)
 
 
-def descargar_csv(df, nombre_archivo, etiqueta):
-    csv_texto = df.to_csv(index=False, sep=";", encoding="utf-8-sig")
-    st.download_button(
-        f"📥 Descargar CSV filtrado ({len(df)} registros)",
-        data=csv_texto,
-        file_name=nombre_archivo,
-        mime="text/csv",
-        key=etiqueta,
+if "modo_edicion" not in st.session_state:
+    st.session_state.modo_edicion = False
+
+with st.sidebar:
+    st.header("Permisos de Sesión")
+    modo = st.radio(
+        "Modo de acceso",
+        ["👁️ Compartir / Solo Lectura (No editable)", "🔐 Modo Edición (Requiere Usuario y Contraseña)"],
     )
+    puede_editar = False
+    if modo.startswith("🔐"):
+        usuario = st.text_input("Usuario")
+        contrasena = st.text_input("Contraseña", type="password")
+        if st.button("Validar acceso"):
+            autenticado = database.autenticar_usuario(usuario, contrasena)
+            if autenticado:
+                st.session_state.modo_edicion = True
+                st.success(f"Acceso habilitado: {autenticado['rol']}")
+            else:
+                st.session_state.modo_edicion = False
+                st.error("Usuario o contraseña incorrectos")
+        puede_editar = st.session_state.modo_edicion
+    else:
+        st.session_state.modo_edicion = False
+        st.info("Modo solo lectura: los formularios y eliminaciones están bloqueados.")
+
+    if puede_editar:
+        with st.expander("Agregar operador (modo edición)"):
+            codigo_operador = st.text_input("Código", key="nuevo_codigo_operador")
+            nombre_operador = st.text_input("Nombre completo", key="nuevo_nombre_operador")
+            area_operador = st.selectbox("Área", ["Granulación", "Molienda"], key="nueva_area_operador")
+            if st.button("Agregar operador"):
+                if codigo_operador.strip() and nombre_operador.strip():
+                    database.agregar_operador(codigo_operador.strip(), nombre_operador.strip(), area_operador)
+                    st.success("Operador agregado.")
+                    st.rerun()
 
 
-def seccion_eliminar(tabla, registros, clave_prefijo):
+def rango_fechas(clave):
+    hoy = datetime.date.today()
+    seleccion = st.date_input(
+        "Rango de fechas",
+        value=(hoy - datetime.timedelta(days=30), hoy),
+        key=clave,
+    )
+    if isinstance(seleccion, tuple) and len(seleccion) == 2:
+        return seleccion
+    return seleccion, seleccion
+
+
+def filtrar_fechas(datos, inicio, fin):
+    resultado = []
+    for fila in datos:
+        valor = str(fila.get("fecha") or fila.get("fecha_solicitud") or "")[:10]
+        try:
+            fecha = datetime.date.fromisoformat(valor)
+            if inicio <= fecha <= fin:
+                resultado.append(fila)
+        except ValueError:
+            continue
+    return resultado
+
+
+def excel_bytes(df, nombre_hoja="Datos"):
+    salida = BytesIO()
+    wb = Workbook()
+    ws = wb.active
+    ws.title = nombre_hoja[:31]
+    for columna, encabezado in enumerate(df.columns, start=1):
+        ws.cell(row=1, column=columna, value=str(encabezado))
+    for fila_idx, fila in enumerate(df.itertuples(index=False, name=None), start=2):
+        for columna, valor in enumerate(fila, start=1):
+            ws.cell(row=fila_idx, column=columna, value=valor)
+    wb.save(salida)
+    return salida.getvalue()
+
+
+def pdf_bytes(df, titulo):
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=12)
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 13)
+    pdf.multi_cell(0, 8, titulo)
+    pdf.set_font("Helvetica", "", 8)
+    columnas = list(df.columns)
+    ancho = 190 / max(len(columnas), 1)
+    for encabezado in columnas:
+        pdf.cell(ancho, 7, str(encabezado)[:18], border=1)
+    pdf.ln()
+    for fila in df.head(80).itertuples(index=False, name=None):
+        for valor in fila:
+            pdf.cell(ancho, 6, str(valor)[:18], border=1)
+        pdf.ln()
+    return bytes(pdf.output())
+
+
+def descargas_duales(df, prefijo, clave, titulo):
+    c1, c2 = st.columns(2)
+    with c1:
+        st.download_button(
+            f"📄 PDF oficial ({len(df)} registros)",
+            data=pdf_bytes(df, titulo),
+            file_name=f"{prefijo}.pdf",
+            mime="application/pdf",
+            key=f"{clave}_pdf",
+        )
+    with c2:
+        st.download_button(
+            f"📊 Excel editable ({len(df)} registros)",
+            data=excel_bytes(df),
+            file_name=f"{prefijo}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key=f"{clave}_xlsx",
+        )
+
+
+def eliminar_confirmado(tabla, registros, clave):
     st.subheader("🗑️ Eliminar registro")
     if not registros:
-        st.info("No hay registros disponibles para eliminar.")
+        st.info("No hay registros disponibles.")
         return
-    ids = [int(r["id"]) for r in registros]
-    id_seleccionado = st.selectbox("ID del registro", ids, key=f"{clave_prefijo}_id")
-    confirmado = st.checkbox(
-        "⚠️ Confirmo que estoy seguro de eliminar permanentemente este registro",
-        key=f"{clave_prefijo}_confirmar",
-    )
-    eliminar = st.button(
-        "Eliminar definitivamente",
-        disabled=not confirmado,
-        key=f"{clave_prefijo}_eliminar",
-        use_container_width=True,
-        type="secondary",
-    )
-    st.markdown(
-        f"""
-        <style>
-        .st-key-{clave_prefijo}_eliminar button {{
-            background-color: #B91C1C !important;
-            color: #FFFFFF !important;
-            border: 1px solid #7F1D1D;
-        }}
-        .st-key-{clave_prefijo}_eliminar button * {{
-            color: #FFFFFF !important;
-        }}
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-    if eliminar:
-        database.eliminar_por_id(tabla, id_seleccionado)
-        st.success(f"Registro ID {id_seleccionado} eliminado.")
+    id_eliminar = st.selectbox("ID del registro", [int(r["id"]) for r in registros], key=f"{clave}_id")
+    confirmado = st.checkbox("⚠️ Confirmo que estoy seguro de eliminar permanentemente este registro", key=f"{clave}_confirm")
+    if st.button("Eliminar definitivamente", disabled=not confirmado, key=f"{clave}_boton", use_container_width=True):
+        database.eliminar_por_id(tabla, id_eliminar)
+        st.success(f"Registro ID {id_eliminar} eliminado.")
         st.rerun()
 
 
 st.title("🏭 Control Operativo de Granulación")
-st.caption("Digitalización de formatos operativos - área de fertilizantes minerales")
-
 pestañas = st.tabs([
-    "📥 Recepción Almacén → Granulación",
+    "🏭 Almacén de Granulación",
     "🧪 Consumo de Materias Primas",
     "⚙️ Producción del Turno – Granulación",
+    "⚙️ Producción de Molienda",
+    "🤖 Asistente IA y Gráficos",
 ])
 
-# Pestaña 1: Recepción
+# Pestaña Almacén
 with pestañas[0]:
-    st.subheader("📥 Recepción Almacén → Granulación")
-    c1, c2, c3, c4 = st.columns(4)
+    st.subheader("🏭 Almacén de Granulación")
+    recepciones_todas = database.listar_recepciones()
+    consumos_todos = database.listar_consumos()
+    saldos = database.calcular_saldo_almacen(recepciones_todas, consumos_todos)
+    st.markdown("### Panel 1 — Inventario Actual en Piso de Granulación (Kardex Automático)")
+    tarjeta_cols = st.columns(4)
+    for indice, (nombre, _, unidad) in enumerate(database.MATERIAS_PRIMAS):
+        with tarjeta_cols[indice % 4]:
+            st.metric(nombre, f"{saldos[nombre]:,.2f} {unidad}")
+
+    df_kardex = pd.DataFrame([
+        {"Materia prima": nombre, "Saldo disponible": saldos[nombre], "Unidad": unidad}
+        for nombre, _, unidad in database.MATERIAS_PRIMAS
+    ])
+    st.dataframe(df_kardex, use_container_width=True, hide_index=True)
+
+    st.markdown("### Panel 2 — Solicitud y Entrada Múltiple de Materias Primas")
+    tipo_solicitud = st.selectbox("Tipo de núcleo", ["Núcleo 3", "Núcleo 5", "Todas las materias primas"], key="tipo_solicitud")
+    if tipo_solicitud == "Núcleo 3":
+        materias_solicitud = ["Carbonato de calcio", "Melaza", "Lignosulfonato", "Óxido de magnesio", "Yeso", "Agua"]
+    elif tipo_solicitud == "Núcleo 5":
+        materias_solicitud = ["Dolomita", "Melaza", "Lignosulfonato", "Óxido de magnesio", "Yeso", "Agua"]
+    else:
+        materias_solicitud = [nombre for nombre, _, _ in database.MATERIAS_PRIMAS]
+
+    c1, c2, c3 = st.columns(3)
     with c1:
-        num_lote_recepcion = st.text_input("N° de lote")
-        tipo_nucleo = st.selectbox("Tipo de núcleo", ["Núcleo 3", "Núcleo 5"], key="recepcion_tipo_nucleo")
-        fecha_solicitud = st.date_input("Fecha de solicitud", datetime.date.today(), key="recepcion_fecha_solicitud")
-        turno = st.selectbox("Turno", ["Mañana", "Tarde", "Noche"])
+        numero_lote = st.text_input("N° de lote", key="lote_solicitud")
+        fecha_solicitud = st.date_input("Fecha de solicitud", datetime.date.today(), key="fecha_solicitud")
     with c2:
-        materias_por_nucleo = {
-            "Núcleo 3": ["Carbonato de calcio", "Melaza", "Lignosulfonato", "Óxido de magnesio", "Yeso", "Agua"],
-            "Núcleo 5": ["Dolomita", "Melaza", "Lignosulfonato", "Óxido de magnesio", "Yeso", "Agua"],
-        }
-        materia_prima = st.selectbox("Materia prima", materias_por_nucleo[tipo_nucleo])
-        unidad = st.selectbox("Unidad", ["kg", "L", "bultos"])
-        fecha_entrega = st.date_input("Fecha de entrega", datetime.date.today(), key="recepcion_fecha_entrega")
+        fecha_entrega = st.date_input("Fecha de entrega", datetime.date.today(), key="fecha_entrega")
+        entrega = st.text_input("Entrega Almacén")
     with c3:
-        cantidad_solicitada = st.number_input("Cantidad solicitada", min_value=0.0, step=1.0)
-        cantidad_recibida = st.number_input("Cantidad recibida", min_value=0.0, step=1.0)
-        lote_remision = st.text_input("Lote / remisión")
-        diferencia = database.calcular_diferencia_recepcion(cantidad_solicitada, cantidad_recibida)
-        st.metric("Diferencia recibida", f"{diferencia:,.2f}")
-    with c4:
-        entrega_almacen = st.text_input("Entrega Almacén")
-        recibe_granulacion = st.text_input("Recibe Granulación")
-        observaciones = st.text_area("Observaciones")
-        dias_entrega = database.calcular_dias_entrega(fecha_solicitud, fecha_entrega)
-        st.metric("Días de entrega", dias_entrega)
+        recibe = st.text_input("Recibe Granulación")
+        observacion_solicitud = st.text_area("Observaciones", key="observacion_solicitud")
 
-    if cantidad_recibida < cantidad_solicitada:
-        st.warning("⚠️ Atención: la cantidad recibida es menor que la solicitada.")
+    solicitud_armada = []
+    encabezado_solicitud = st.columns([3, 2, 2])
+    encabezado_solicitud[0].markdown("**Materia prima**")
+    encabezado_solicitud[1].markdown("**Cantidad solicitada**")
+    encabezado_solicitud[2].markdown("**Cantidad recibida**")
+    for nombre in materias_solicitud:
+        unidad = next((unidad for materia, _, unidad in database.MATERIAS_PRIMAS if materia == nombre), "kg")
+        fila = st.columns([3, 2, 2])
+        fila[0].write(f"{nombre} ({unidad})")
+        solicitada = fila[1].number_input(f"Solicitada {nombre}", min_value=0.0, step=1.0, key=f"sol_{nombre}", label_visibility="collapsed")
+        recibida = fila[2].number_input(f"Recibida {nombre}", min_value=0.0, step=1.0, key=f"rec_{nombre}", label_visibility="collapsed")
+        if solicitada > 0 or recibida > 0:
+            solicitud_armada.append({
+                "N° de lote": numero_lote, "Fecha solicitud": fecha_solicitud.isoformat(),
+                "Fecha entrega": fecha_entrega.isoformat(), "Materia prima": nombre,
+                "Unidad": unidad, "Cantidad solicitada": solicitada,
+                "Cantidad recibida": recibida,
+                "Entrega Almacén": entrega, "Recibe Granulación": recibe,
+                "Observaciones": observacion_solicitud,
+            })
 
-    guardar = st.button("💾 Guardar recepción", use_container_width=True, key="guardar_recepcion")
-    if guardar:
-        database.guardar_recepcion({
-            "num_formato": num_lote_recepcion,
-            "mes": fecha_solicitud.strftime("%Y-%m"),
-            "fecha": fecha_solicitud.isoformat(),
-            "turno": turno,
-            "tipo_nucleo": tipo_nucleo,
-            "materia_prima": materia_prima,
-            "unidad": unidad,
-            "cantidad_solicitada": cantidad_solicitada,
-            "cantidad_recibida": cantidad_recibida,
-            "lote_remision": lote_remision,
-            "entrega_almacen": entrega_almacen,
-            "recibe_granulacion": recibe_granulacion,
-            "observaciones": observaciones,
-            "fecha_solicitud": fecha_solicitud.isoformat(),
-            "fecha_entrega": fecha_entrega.isoformat(),
-        })
-        st.success("Recepción guardada correctamente.")
-        st.rerun()
+    if puede_editar:
+        if st.button("💾 Guardar solicitud múltiple", use_container_width=True, key="guardar_solicitud_multiple"):
+            if not solicitud_armada:
+                st.warning("Digite al menos una materia prima.")
+            else:
+                for item in solicitud_armada:
+                    database.guardar_recepcion({
+                        "num_formato": item["N° de lote"], "mes": fecha_solicitud.strftime("%Y-%m"),
+                        "fecha": fecha_solicitud.isoformat(), "turno": "Mañana",
+                        "tipo_nucleo": tipo_solicitud if tipo_solicitud != "Todas las materias primas" else "Núcleo 3",
+                        "materia_prima": item["Materia prima"], "unidad": item["Unidad"],
+                        "cantidad_solicitada": item["Cantidad solicitada"], "cantidad_recibida": item["Cantidad recibida"],
+                        "lote_remision": "", "entrega_almacen": entrega, "recibe_granulacion": recibe,
+                        "observaciones": observacion_solicitud, "fecha_solicitud": fecha_solicitud.isoformat(),
+                        "fecha_entrega": fecha_entrega.isoformat(),
+                    })
+                st.success(f"Solicitud múltiple guardada: {len(solicitud_armada)} materias primas.")
+                st.rerun()
+
+    df_solicitud = pd.DataFrame(solicitud_armada)
+    if not df_solicitud.empty:
+        st.markdown("**Solicitud recién armada**")
+        st.dataframe(df_solicitud, use_container_width=True, hide_index=True)
+        descargas_duales(df_solicitud, "solicitud_materias_primas", "solicitud", "SOLICITUD DE MATERIAS PRIMAS – ALMACÉN DE GRANULACIÓN")
 
     st.divider()
-    c1, c2 = st.columns(2)
-    with c1:
-        filtro_mes = st.text_input("Filtrar mes (AAAA-MM)", key="recepcion_mes")
-    with c2:
-        filtro_nucleo = st.selectbox("Filtrar núcleo", ["Todos", "Núcleo 3", "Núcleo 5"], key="recepcion_nucleo")
+    inicio, fin = rango_fechas("almacen_rango")
+    recepciones_filtradas = filtrar_fechas(database.listar_recepciones(), inicio, fin)
+    df_recepciones = pd.DataFrame(recepciones_filtradas).rename(columns={"num_formato": "N° de lote"}) if recepciones_filtradas else pd.DataFrame()
+    if not df_recepciones.empty:
+        st.dataframe(df_recepciones, use_container_width=True, hide_index=True)
+        descargas_duales(df_recepciones, "almacen_granulacion", "almacen", "ALMACÉN DE GRANULACIÓN")
+    if puede_editar:
+        eliminar_confirmado("recepciones_almacen", recepciones_filtradas, "eliminar_almacen")
 
-    recepciones = database.listar_recepciones(mes=filtro_mes or None, tipo_nucleo=filtro_nucleo)
-    if recepciones:
-        df_recepcion = pd.DataFrame(recepciones).rename(columns={"num_formato": "N° de lote"})
-        st.dataframe(df_recepcion, use_container_width=True, hide_index=True)
-        total_mes = sum(float(r["cantidad_recibida"]) for r in recepciones)
-        st.metric("Total recibido", f"{total_mes:,.2f} (según unidad registrada)")
-        descargar_csv(df_recepcion, "recepcion_almacen.csv", "csv_recepcion")
-    else:
-        st.info("No hay recepciones que coincidan con los filtros.")
-
-    seccion_eliminar("recepciones_almacen", recepciones, "eliminar_recepcion")
-
-# Pestaña 2: Consumo dinámico
+# Pestaña consumo
 with pestañas[1]:
     st.subheader("🧪 Consumo de Materias Primas")
-    tipo_consumo = st.selectbox("Tipo de núcleo", ["Núcleo 3", "Núcleo 5"], key="consumo_tipo_nucleo")
+    tipo_consumo = st.selectbox("Tipo de núcleo", ["Núcleo 3", "Núcleo 5"], key="consumo_tipo")
     fecha_consumo = st.date_input("Fecha", datetime.date.today(), key="consumo_fecha")
     cantidades = {}
     columnas = st.columns(3)
     composicion = database.COMPOSICION_NUCLEOS[tipo_consumo]
     for indice, (campo, etiqueta) in enumerate(composicion):
         with columnas[indice % 3]:
-            cantidades[campo] = st.number_input(etiqueta, min_value=0.0, step=1.0, key=f"consumo_{campo}")
-
+            cantidades[campo] = st.number_input(etiqueta, min_value=0.0, step=1.0, key=f"campo_{campo}")
     total_consumo = sum(cantidades.values())
     st.metric("Total acumulado", f"{total_consumo:,.2f}")
-    observ_consumo = st.text_area("Observaciones", key="consumo_observaciones")
-    guardar_consumo = st.button(
-        f"💾 Guardar consumo {tipo_consumo}",
-        use_container_width=True,
-        key="guardar_consumo_dinamico",
-    )
-    if guardar_consumo:
-        datos_consumo = {
-            "mes": fecha_consumo.strftime("%Y-%m"),
-            "fecha": fecha_consumo.isoformat(),
-            "tipo_nucleo": tipo_consumo,
-            "carbonato_calcio_kg": cantidades.get("carbonato_calcio_kg", 0),
-            "dolomita_kg": cantidades.get("dolomita_kg", 0),
-            "melaza_kg": cantidades.get("melaza_kg", 0),
-            "lignosulfonato_kg": cantidades.get("lignosulfonato_kg", 0),
-            "oxido_magnesio_kg": cantidades.get("oxido_magnesio_kg", 0),
-            "yeso_kg": cantidades.get("yeso_kg", 0),
-            "agua_l": cantidades.get("agua_l", 0),
-            "observaciones": observ_consumo,
-        }
-        database.guardar_consumo(datos_consumo)
-        st.success(f"Consumo de {tipo_consumo} guardado.")
+    observacion_consumo = st.text_area("Observaciones", key="observacion_consumo")
+    if puede_editar and st.button("💾 Guardar consumo", use_container_width=True, key="guardar_consumo"):
+        datos = {"mes":fecha_consumo.strftime("%Y-%m"),"fecha":fecha_consumo.isoformat(),"tipo_nucleo":tipo_consumo,
+                 "carbonato_calcio_kg":cantidades.get("carbonato_calcio_kg",0),"dolomita_kg":cantidades.get("dolomita_kg",0),
+                 "melaza_kg":cantidades.get("melaza_kg",0),"lignosulfonato_kg":cantidades.get("lignosulfonato_kg",0),
+                 "oxido_magnesio_kg":cantidades.get("oxido_magnesio_kg",0),"yeso_kg":cantidades.get("yeso_kg",0),
+                 "agua_l":cantidades.get("agua_l",0),"observaciones":observacion_consumo}
+        database.guardar_consumo(datos)
+        st.success("Consumo guardado.")
         st.rerun()
 
-    mes_consumo = st.text_input("Mes de resumen (AAAA-MM)", key="consumo_mes_resumen")
-    consumos = database.listar_consumos(tipo_nucleo=tipo_consumo, mes=mes_consumo or None)
+    inicio, fin = rango_fechas("consumo_rango")
+    consumos = filtrar_fechas(database.listar_consumos(tipo_nucleo=tipo_consumo), inicio, fin)
     if consumos:
         df_consumo = pd.DataFrame(consumos)
-        resumen = {}
-        for campo, etiqueta in composicion:
-            resumen[etiqueta] = df_consumo[campo].sum()
-        df_resumen = pd.DataFrame(resumen.items(), columns=["Materia prima", "Total mensual"])
-        st.dataframe(df_resumen, use_container_width=True, hide_index=True)
         st.dataframe(df_consumo, use_container_width=True, hide_index=True)
-        descargar_csv(
-            df_consumo,
-            f"consumo_{tipo_consumo.lower().replace(' ', '_')}.csv",
-            "csv_consumo_dinamico",
-        )
-    else:
-        st.info(f"No hay consumos de {tipo_consumo} para el filtro seleccionado.")
-    seccion_eliminar("consumo_materias_primas", consumos, "eliminar_consumo")
+        descargas_duales(df_consumo, "consumo_materias_primas", "consumo", "CONSUMO DE MATERIAS PRIMAS")
+    if puede_editar:
+        eliminar_confirmado("consumo_materias_primas", consumos, "eliminar_consumo")
 
-# Pestaña 4: Producción
+# Pestaña Granulación
 with pestañas[2]:
     st.subheader("⚙️ Producción del Turno – Granulación")
-    c1, c2, c3 = st.columns(3)
+    operadores_gran = database.listar_operadores("Granulación")
+    opciones_operadores = [f"{o['codigo']} - {o['nombre_completo']}" for o in operadores_gran] or ["Operador sin registrar"]
+    c1,c2,c3=st.columns(3)
     with c1:
-        fecha_prod = st.date_input("Fecha", datetime.date.today())
-        turno_prod = st.selectbox("Turno", ["Mañana", "Tarde", "Noche"], key="turno_prod")
-        nucleo_prod = st.selectbox("Tipo de núcleo", ["Núcleo 3", "Núcleo 5"], key="nucleo_prod")
-        num_lote_prod = st.text_input("N° de lote", key="lote_prod")
+        fecha_prod=st.date_input("Fecha",datetime.date.today(),key="fecha_prod")
+        turno_prod=st.selectbox("Turno",["Mañana","Tarde","Noche"],key="turno_prod")
+        nucleo_prod=st.selectbox("Tipo de núcleo",["Núcleo 3","Núcleo 5"],key="nucleo_prod")
+        lote_prod=st.text_input("N° de lote",key="lote_prod")
     with c2:
-        operador = st.text_input("Operador")
-        hora_inicio = st.time_input("Hora inicio", datetime.time(6, 0))
-        hora_fin = st.time_input("Hora fin", datetime.time(14, 0))
-        temp_quemador = st.number_input("Temperatura quemador (°C)", 0.0, step=1.0)
+        operador_prod=st.selectbox("Operador",opciones_operadores,key="operador_prod")
+        hora_inicio=st.time_input("Hora Inicio Turno",datetime.time(6,0),key="hi_prod")
+        hora_fin=st.time_input("Hora Fin Turno",datetime.time(14,0),key="hf_prod")
+        temp=st.number_input("Temperatura quemador (°C)",0.0,step=1.0)
     with c3:
-        estandar = st.number_input("Producto Estándar (kg)", 0.0, step=1.0)
-        fino = st.number_input("Fino (kg)", 0.0, step=1.0)
-        grueso = st.number_input("Grueso (kg)", 0.0, step=1.0)
-        observ_prod = st.text_area("Observaciones")
-
-    total_salida = database.calcular_total_salida(estandar, fino, grueso)
-    rendimiento = (estandar / total_salida * 100) if total_salida else 0.0
-    porcentajes_prod = database.calcular_porcentajes_produccion(estandar, fino, grueso)
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Total salida (kg)", f"{total_salida:,.2f}")
-    m2.metric("% Estándar", f"{porcentajes_prod['% Estándar']:,.2f} %")
-    m3.metric("% Fino", f"{porcentajes_prod['% Fino']:,.2f} %")
-    m4.metric("% Grueso", f"{porcentajes_prod['% Grueso']:,.2f} %")
-
-    c4, c5 = st.columns(2)
-    with c4:
-        firma_operador = st.text_input("Firma operador (nombre/código)")
-    with c5:
-        firma_supervisor = st.text_input("Firma supervisor (nombre/código)")
-
-    guardar_prod = st.button("💾 Guardar producción", use_container_width=True, key="guardar_produccion")
-    if guardar_prod:
-        database.guardar_produccion({
-            "num_formato": num_lote_prod, "fecha": fecha_prod.isoformat(),
-            "turno": turno_prod, "tipo_nucleo": nucleo_prod, "operador": operador,
-            "hora_inicio": hora_inicio.strftime("%H:%M"), "hora_fin": hora_fin.strftime("%H:%M"),
-            "temp_quemador_c": temp_quemador, "producto_estandar_kg": estandar,
-            "fino_kg": fino, "grueso_kg": grueso, "total_salida_kg": total_salida,
-            "observaciones": observ_prod, "firma_operador": firma_operador,
-            "firma_supervisor": firma_supervisor,
-        })
-        st.success("Producción del turno guardada.")
+        estandar=st.number_input("Producto Estándar (kg)",0.0,step=1.0)
+        fino=st.number_input("Fino (kg)",0.0,step=1.0)
+        grueso=st.number_input("Grueso (kg)",0.0,step=1.0)
+        observ_prod=st.text_area("Observaciones",key="observ_prod")
+    total=database.calcular_total_salida(estandar,fino,grueso)
+    pct=database.calcular_porcentajes_produccion(estandar,fino,grueso)
+    mc1,mc2,mc3,mc4=st.columns(4)
+    mc1.metric("Total salida (kg)",f"{total:,.2f}")
+    mc2.metric("% Estándar",f"{pct['% Estándar']:,.2f}%")
+    mc3.metric("% Fino",f"{pct['% Fino']:,.2f}%")
+    mc4.metric("% Grueso",f"{pct['% Grueso']:,.2f}%")
+    firma_operador=st.text_input("Firma operador (nombre/código)")
+    firma_supervisor=st.text_input("Firma supervisor (nombre/código)")
+    if puede_editar and st.button("💾 Guardar producción",use_container_width=True,key="guardar_prod"):
+        database.guardar_produccion({"num_formato":lote_prod,"fecha":fecha_prod.isoformat(),"turno":turno_prod,
+            "tipo_nucleo":nucleo_prod,"operador":operador_prod,"hora_inicio":hora_inicio.strftime("%H:%M"),
+            "hora_fin":hora_fin.strftime("%H:%M"),"temp_quemador_c":temp,"producto_estandar_kg":estandar,
+            "fino_kg":fino,"grueso_kg":grueso,"total_salida_kg":total,"observaciones":observ_prod,
+            "firma_operador":firma_operador,"firma_supervisor":firma_supervisor})
+        st.success("Producción guardada.")
         st.rerun()
-
-    st.divider()
-    f1, f2, f3 = st.columns(3)
-    with f1:
-        filtro_mes_prod = st.text_input("Filtrar mes (AAAA-MM)", key="produccion_mes")
-    with f2:
-        filtro_turno_prod = st.selectbox("Filtrar turno", ["Todos", "Mañana", "Tarde", "Noche"], key="produccion_turno")
-    with f3:
-        filtro_nucleo_prod = st.selectbox("Filtrar núcleo", ["Todos", "Núcleo 3", "Núcleo 5"], key="produccion_nucleo")
-
-    todas_producciones = database.listar_produccion()
-    producciones = database.filtrar_registros(
-        todas_producciones,
-        {"mes": filtro_mes_prod or None, "turno": None if filtro_turno_prod == "Todos" else filtro_turno_prod,
-         "tipo_nucleo": None if filtro_nucleo_prod == "Todos" else filtro_nucleo_prod},
-    )
+    inicio,fin=rango_fechas("prod_rango")
+    producciones=filtrar_fechas(database.listar_produccion(),inicio,fin)
     if producciones:
-        df_prod = pd.DataFrame(producciones).rename(columns={"num_formato": "N° de lote"})
-        for porcentaje, columna in (
-            ("% Estándar", "producto_estandar_kg"),
-            ("% Fino", "fino_kg"),
-            ("% Grueso", "grueso_kg"),
-        ):
-            total = df_prod["total_salida_kg"].replace(0, pd.NA)
-            df_prod[porcentaje] = (
-                df_prod[columna].astype(float).divide(total.astype(float)) * 100
-            ).fillna(0).round(2)
-        t1, t2, t3 = st.columns(3)
-        t1.metric("Total estándar", f"{df_prod['producto_estandar_kg'].sum():,.2f} kg")
-        t2.metric("Total fino", f"{df_prod['fino_kg'].sum():,.2f} kg")
-        t3.metric("Total salida", f"{df_prod['total_salida_kg'].sum():,.2f} kg")
-        st.dataframe(df_prod, use_container_width=True, hide_index=True)
-        descargar_csv(df_prod, "produccion_turno.csv", "csv_produccion")
-    else:
-        st.info("No hay registros de producción que coincidan.")
-    seccion_eliminar("produccion_turno", producciones, "eliminar_produccion")
+        df_prod=pd.DataFrame(producciones).rename(columns={"num_formato":"N° de lote"})
+        for porcentaje,columna in (("% Estándar","producto_estandar_kg"),("% Fino","fino_kg"),("% Grueso","grueso_kg")):
+            df_prod[porcentaje]=(df_prod[columna]/df_prod["total_salida_kg"].replace(0,pd.NA)*100).fillna(0).round(2)
+        st.dataframe(df_prod,use_container_width=True,hide_index=True)
+        descargas_duales(df_prod,"produccion_granulacion","prod_gran","PRODUCCIÓN DEL TURNO – GRANULACIÓN")
+    if puede_editar:
+        eliminar_confirmado("produccion_turno",producciones,"eliminar_prod")
+
+# Pestaña Molienda
+with pestañas[3]:
+    st.subheader("⚙️ Producción de Molienda")
+    operadores_molienda=database.listar_operadores("Molienda")
+    opciones=[f"{o['codigo']} - {o['nombre_completo']}" for o in operadores_molienda] or ["Operador sin registrar"]
+    c1,c2,c3=st.columns(3)
+    with c1:
+        fecha_m=st.date_input("Fecha",datetime.date.today(),key="fecha_molienda")
+        turno_m=st.selectbox("Turno",["Mañana","Tarde","Noche"],key="turno_molienda")
+        lote_m=st.text_input("N° de lote",key="lote_molienda")
+    with c2:
+        operador_m=st.selectbox("Operador",opciones,key="operador_molienda")
+        materia_m=st.selectbox("Materia prima",[n for n,_,_ in database.MATERIAS_PRIMAS],key="materia_molienda")
+        entrada_m=st.number_input("Entrada (kg)",0.0,step=1.0,key="entrada_molienda")
+    with c3:
+        molido_m=st.number_input("Molido (kg)",0.0,step=1.0,key="molido_molienda")
+        hora_i_m=st.time_input("Hora Inicio Turno",datetime.time(6,0),key="hi_molienda")
+        hora_f_m=st.time_input("Hora Fin Turno",datetime.time(14,0),key="hf_molienda")
+    observ_m=st.text_area("Observaciones",key="observ_molienda")
+    merma_m,rend_m=database.calcular_merma_molienda(entrada_m,molido_m)
+    a,b=st.columns(2)
+    a.metric("Merma (kg)",f"{merma_m:,.2f}")
+    b.metric("% Rendimiento",f"{rend_m:,.2f}%")
+    if puede_editar and st.button("💾 Guardar molienda",use_container_width=True,key="guardar_molienda"):
+        database.guardar_molienda({"fecha":fecha_m.isoformat(),"turno":turno_m,"numero_lote":lote_m,
+            "operador":operador_m,"materia_prima":materia_m,"entrada_kg":entrada_m,"molido_kg":molido_m,
+            "merma_kg":merma_m,"rendimiento_pct":rend_m,"hora_inicio":hora_i_m.strftime("%H:%M"),
+            "hora_fin":hora_f_m.strftime("%H:%M"),"observaciones":observ_m})
+        st.success("Producción de molienda guardada.")
+        st.rerun()
+    inicio,fin=rango_fechas("molienda_rango")
+    molienda=filtrar_fechas(database.listar_molienda(),inicio,fin)
+    if molienda:
+        df_molienda=pd.DataFrame(molienda)
+        st.dataframe(df_molienda,use_container_width=True,hide_index=True)
+        descargas_duales(df_molienda,"produccion_molienda","molienda","PRODUCCIÓN DE MOLIENDA")
+    if puede_editar:
+        eliminar_confirmado("produccion_molienda",molienda,"eliminar_molienda")
+
+# Pestaña IA
+with pestañas[4]:
+    st.subheader("🤖 Asistente IA y Gráficos")
+    consulta=st.chat_input("Pregunte por inventario, consumos, producción o molienda")
+    if consulta:
+        recep=database.listar_recepciones()
+        cons=database.listar_consumos()
+        prod=database.listar_produccion()
+        mol=database.listar_molienda()
+        saldos=database.calcular_saldo_almacen(recep,cons)
+        st.chat_message("assistant").write(
+            f"Resumen ejecutivo:\n- Inventario principal: "
+            + ", ".join(f"{n}: {v:,.2f}" for n,v in saldos.items())
+            + f"\n- Producción Granulación: {len(prod)} registros."
+            f"\n- Producción Molienda: {len(mol)} registros."
+            f"\n- Consumidos de materias primas: {len(cons)} registros.")
+        if cons:
+            df_g=pd.DataFrame(cons)
+            st.bar_chart(df_g[[c for c in ["carbonato_calcio_kg","dolomita_kg","melaza_kg","lignosulfonato_kg","oxido_magnesio_kg","yeso_kg","agua_l"] if c in df_g]],use_container_width=True)
+        if prod:
+            df_p=pd.DataFrame(prod)
+            st.line_chart(df_p.set_index("fecha")[["producto_estandar_kg","fino_kg","grueso_kg"]],use_container_width=True)
