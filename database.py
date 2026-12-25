@@ -114,6 +114,13 @@ def crear_tablas(db_path=None):
                 "ALTER TABLE recepciones_almacen "
                 "ADD COLUMN IF NOT EXISTS fecha_entrega TEXT"
             ))
+            for columna in (
+                "estado TEXT DEFAULT 'Solicitado'",
+                "solicitado_por TEXT",
+            ):
+                connection.execute(text(
+                    f"ALTER TABLE recepciones_almacen ADD COLUMN IF NOT EXISTS {columna}"
+                ))
             connection.execute(text("""
                 CREATE TABLE IF NOT EXISTS consumo_materias_primas (
                     id BIGSERIAL PRIMARY KEY, mes TEXT NOT NULL, fecha TEXT NOT NULL,
@@ -224,6 +231,14 @@ def crear_tablas(db_path=None):
         if "fecha_entrega" not in columnas:
             connection.execute(
                 "ALTER TABLE recepciones_almacen ADD COLUMN fecha_entrega TEXT"
+            )
+        if "estado" not in columnas:
+            connection.execute(
+                "ALTER TABLE recepciones_almacen ADD COLUMN estado TEXT DEFAULT 'Solicitado'"
+            )
+        if "solicitado_por" not in columnas:
+            connection.execute(
+                "ALTER TABLE recepciones_almacen ADD COLUMN solicitado_por TEXT"
             )
 
 
@@ -401,16 +416,76 @@ def guardar_recepcion(datos, db_path=None):
     datos = dict(datos)
     datos.setdefault("fecha_solicitud", datos.get("fecha"))
     datos.setdefault("fecha_entrega", datos.get("fecha"))
+    datos.setdefault("estado", "Solicitado")
+    datos.setdefault("solicitado_por", "")
     with get_connection(db_path) as connection:
         sql = """INSERT INTO recepciones_almacen
             (num_formato, mes, fecha, turno, tipo_nucleo, materia_prima, unidad,
              cantidad_solicitada, cantidad_recibida, lote_remision, entrega_almacen,
-             recibe_granulacion, observaciones, fecha_solicitud, fecha_entrega)
+             recibe_granulacion, observaciones, fecha_solicitud, fecha_entrega,
+             estado, solicitado_por)
             VALUES (:num_formato, :mes, :fecha, :turno, :tipo_nucleo, :materia_prima,
                     :unidad, :cantidad_solicitada, :cantidad_recibida, :lote_remision,
                     :entrega_almacen, :recibe_granulacion, :observaciones,
-                    :fecha_solicitud, :fecha_entrega)"""
+                    :fecha_solicitud, :fecha_entrega, :estado, :solicitado_por)"""
         connection.execute(text(sql), datos) if usar_postgresql(db_path) else connection.execute(sql, datos)
+        if usar_postgresql(db_path):
+            connection.commit()
+
+
+def guardar_solicitud_multiples(num_lote, tipo_nucleo, fecha_solicitud,
+                               solicitado_por, solicitudes, db_path=None):
+    """Guarda una solicitud por materia prima con estado Solicitado."""
+    for nombre, cantidad_solicitada in solicitudes.items():
+        cantidad = float(cantidad_solicitada)
+        if cantidad <= 0:
+            continue
+        unidad = next((u for n, _, u in MATERIAS_PRIMAS if n == nombre), "kg")
+        guardar_recepcion({
+            "num_formato": num_lote,
+            "mes": str(fecha_solicitud)[:7],
+            "fecha": str(fecha_solicitud),
+            "turno": "Mañana",
+            "tipo_nucleo": tipo_nucleo if tipo_nucleo in ("Núcleo 3", "Núcleo 5") else "Núcleo 3",
+            "materia_prima": nombre,
+            "unidad": unidad,
+            "cantidad_solicitada": cantidad,
+            "cantidad_recibida": 0,
+            "lote_remision": num_lote,
+            "entrega_almacen": "",
+            "recibe_granulacion": "",
+            "observaciones": "Solicitud pendiente",
+            "fecha_solicitud": str(fecha_solicitud),
+            "fecha_entrega": "",
+            "estado": "Solicitado",
+            "solicitado_por": solicitado_por,
+        }, db_path)
+
+
+def recibir_solicitud(num_lote, cantidades_recibidas, fecha_entrega,
+                      entrega_almacen, recibe_granulacion, db_path=None):
+    """Actualiza las filas pendientes de un lote con cantidades reales recibidas."""
+    with get_connection(db_path) as connection:
+        for nombre, cantidad in cantidades_recibidas.items():
+            cantidad_real = float(cantidad)
+            if usar_postgresql(db_path):
+                connection.execute(text("""UPDATE recepciones_almacen
+                    SET cantidad_recibida=:cantidad, fecha_entrega=:fecha_entrega,
+                        entrega_almacen=:entrega, recibe_granulacion=:recibe,
+                        estado='Recibido', observaciones='Recepción registrada'
+                    WHERE num_formato=:lote AND materia_prima=:materia
+                      AND estado='Solicitado'"""),
+                    {"cantidad":cantidad_real,"fecha_entrega":str(fecha_entrega),
+                     "entrega":entrega_almacen,"recibe":recibe_granulacion,
+                     "lote":num_lote,"materia":nombre})
+            else:
+                connection.execute("""UPDATE recepciones_almacen
+                    SET cantidad_recibida=?, fecha_entrega=?,
+                        entrega_almacen=?, recibe_granulacion=?,
+                        estado='Recibido', observaciones='Recepción registrada'
+                    WHERE num_formato=? AND materia_prima=? AND estado='Solicitado'""",
+                    (cantidad_real,str(fecha_entrega),entrega_almacen,
+                     recibe_granulacion,num_lote,nombre))
         if usar_postgresql(db_path):
             connection.commit()
 

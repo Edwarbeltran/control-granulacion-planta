@@ -119,21 +119,27 @@ def excel_bytes(df, nombre_hoja="Datos"):
     return salida.getvalue()
 
 
+def limpiar_texto_pdf(texto):
+    """Normaliza texto para evitar UnicodeEncodeError en reportes PDF FPDF."""
+    limpio = str(texto).replace("–", "-").replace("—", "-")
+    return limpio.encode("latin-1", "ignore").decode("latin-1")
+
+
 def pdf_bytes(df, titulo):
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=12)
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 13)
-    pdf.multi_cell(0, 8, titulo)
+    pdf.multi_cell(0, 8, limpiar_texto_pdf(titulo))
     pdf.set_font("Helvetica", "", 8)
     columnas = list(df.columns)
     ancho = 190 / max(len(columnas), 1)
     for encabezado in columnas:
-        pdf.cell(ancho, 7, str(encabezado)[:18], border=1)
+        pdf.cell(ancho, 7, limpiar_texto_pdf(str(encabezado))[:18], border=1)
     pdf.ln()
     for fila in df.head(80).itertuples(index=False, name=None):
         for valor in fila:
-            pdf.cell(ancho, 6, str(valor)[:18], border=1)
+            pdf.cell(ancho, 6, limpiar_texto_pdf(str(valor))[:18], border=1)
         pdf.ln()
     return bytes(pdf.output())
 
@@ -186,19 +192,23 @@ with pestañas[0]:
     recepciones_todas = database.listar_recepciones()
     consumos_todos = database.listar_consumos()
     saldos = database.calcular_saldo_almacen(recepciones_todas, consumos_todos)
-    st.markdown("### Panel 1 — Inventario Actual en Piso de Granulación (Kardex Automático)")
+
+    st.markdown("### A — 📦 Inventario Disponible Actual en Granulación")
     tarjeta_cols = st.columns(4)
     for indice, (nombre, _, unidad) in enumerate(database.MATERIAS_PRIMAS):
         with tarjeta_cols[indice % 4]:
-            st.metric(nombre, f"{saldos[nombre]:,.2f} {unidad}")
+            alerta = "⚠️ " if saldos[nombre] <= 0 else ""
+            st.metric(f"{alerta}{nombre}", f"{saldos[nombre]:,.2f} {unidad}")
 
     df_kardex = pd.DataFrame([
         {"Materia prima": nombre, "Saldo disponible": saldos[nombre], "Unidad": unidad}
         for nombre, _, unidad in database.MATERIAS_PRIMAS
     ])
     st.dataframe(df_kardex, use_container_width=True, hide_index=True)
+    for nombre in df_kardex.loc[df_kardex["Saldo disponible"] <= 0, "Materia prima"]:
+        st.warning(f"⚠️ {nombre}: disponible en 0 o negativo.")
 
-    st.markdown("### Panel 2 — Solicitud y Entrada Múltiple de Materias Primas")
+    st.markdown("### B — 📝 Sub-formato 1: Solicitud de Pedido a Almacén")
     tipo_solicitud = st.selectbox("Tipo de núcleo", ["Núcleo 3", "Núcleo 5", "Todas las materias primas"], key="tipo_solicitud")
     if tipo_solicitud == "Núcleo 3":
         materias_solicitud = ["Carbonato de calcio", "Melaza", "Lignosulfonato", "Óxido de magnesio", "Yeso", "Agua"]
@@ -212,57 +222,102 @@ with pestañas[0]:
         numero_lote = st.text_input("N° de lote", key="lote_solicitud")
         fecha_solicitud = st.date_input("Fecha de solicitud", datetime.date.today(), key="fecha_solicitud")
     with c2:
-        fecha_entrega = st.date_input("Fecha de entrega", datetime.date.today(), key="fecha_entrega")
-        entrega = st.text_input("Entrega Almacén")
-    with c3:
-        recibe = st.text_input("Recibe Granulación")
+        solicitado_por = st.text_input("Solicitado por")
         observacion_solicitud = st.text_area("Observaciones", key="observacion_solicitud")
+    with c3:
+        st.caption("Complete la cantidad solicitada de cada materia.")
 
-    solicitud_armada = []
+    solicitud_armada = {}
+    df_solicitud = pd.DataFrame()
     encabezado_solicitud = st.columns([3, 2, 2])
     encabezado_solicitud[0].markdown("**Materia prima**")
     encabezado_solicitud[1].markdown("**Cantidad solicitada**")
-    encabezado_solicitud[2].markdown("**Cantidad recibida**")
+    encabezado_solicitud[2].markdown("**Unidad**")
     for nombre in materias_solicitud:
         unidad = next((unidad for materia, _, unidad in database.MATERIAS_PRIMAS if materia == nombre), "kg")
         fila = st.columns([3, 2, 2])
         fila[0].write(f"{nombre} ({unidad})")
         solicitada = fila[1].number_input(f"Solicitada {nombre}", min_value=0.0, step=1.0, key=f"sol_{nombre}", label_visibility="collapsed")
-        recibida = fila[2].number_input(f"Recibida {nombre}", min_value=0.0, step=1.0, key=f"rec_{nombre}", label_visibility="collapsed")
-        if solicitada > 0 or recibida > 0:
-            solicitud_armada.append({
-                "N° de lote": numero_lote, "Fecha solicitud": fecha_solicitud.isoformat(),
-                "Fecha entrega": fecha_entrega.isoformat(), "Materia prima": nombre,
-                "Unidad": unidad, "Cantidad solicitada": solicitada,
-                "Cantidad recibida": recibida,
-                "Entrega Almacén": entrega, "Recibe Granulación": recibe,
-                "Observaciones": observacion_solicitud,
-            })
+        fila[2].write(unidad)
+        if solicitada > 0:
+            solicitud_armada[nombre] = solicitada
 
     if puede_editar:
         if st.button("💾 Guardar solicitud múltiple", use_container_width=True, key="guardar_solicitud_multiple"):
             if not solicitud_armada:
                 st.warning("Digite al menos una materia prima.")
             else:
-                for item in solicitud_armada:
-                    database.guardar_recepcion({
-                        "num_formato": item["N° de lote"], "mes": fecha_solicitud.strftime("%Y-%m"),
-                        "fecha": fecha_solicitud.isoformat(), "turno": "Mañana",
-                        "tipo_nucleo": tipo_solicitud if tipo_solicitud != "Todas las materias primas" else "Núcleo 3",
-                        "materia_prima": item["Materia prima"], "unidad": item["Unidad"],
-                        "cantidad_solicitada": item["Cantidad solicitada"], "cantidad_recibida": item["Cantidad recibida"],
-                        "lote_remision": "", "entrega_almacen": entrega, "recibe_granulacion": recibe,
-                        "observaciones": observacion_solicitud, "fecha_solicitud": fecha_solicitud.isoformat(),
-                        "fecha_entrega": fecha_entrega.isoformat(),
-                    })
+                database.guardar_solicitud_multiples(
+                    numero_lote, tipo_solicitud, fecha_solicitud,
+                    solicitado_por, solicitud_armada,
+                )
                 st.success(f"Solicitud múltiple guardada: {len(solicitud_armada)} materias primas.")
                 st.rerun()
 
-    df_solicitud = pd.DataFrame(solicitud_armada)
-    if not df_solicitud.empty:
+    if solicitud_armada:
+        df_solicitud = pd.DataFrame([
+            {"N° de lote / orden": numero_lote, "Fecha solicitud": fecha_solicitud.isoformat(),
+             "Solicitado por": solicitado_por, "Materia prima": nombre,
+             "Cantidad solicitada": cantidad, "Estado": "Solicitado"}
+            for nombre, cantidad in solicitud_armada.items()
+        ])
         st.markdown("**Solicitud recién armada**")
         st.dataframe(df_solicitud, use_container_width=True, hide_index=True)
-        descargas_duales(df_solicitud, "solicitud_materias_primas", "solicitud", "SOLICITUD DE MATERIAS PRIMAS – ALMACÉN DE GRANULACIÓN")
+        cex, cpdf = st.columns(2)
+        with cex:
+            st.download_button(
+                "📊 Descargar Solicitud en Excel (.xlsx)",
+                data=excel_bytes(df_solicitud),
+                file_name="solicitud_materias_primas.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        with cpdf:
+            st.download_button(
+                "📄 PDF de solicitud",
+                data=pdf_bytes(df_solicitud, "SOLICITUD DE MATERIAS PRIMAS – ALMACÉN DE GRANULACIÓN"),
+                file_name="solicitud_materias_primas.pdf",
+                mime="application/pdf",
+            )
+
+    st.markdown("### C — ✅ Sub-formato 2: Registro y Comparación de Recepción")
+    recepciones_pendientes = [
+        r for r in recepciones_todas
+        if str(r.get("estado") or "Solicitado") == "Solicitado"
+    ]
+    if recepciones_pendientes:
+        lotes_pendientes = sorted({str(r["num_formato"]) for r in recepciones_pendientes})
+        lote_recepcion = st.selectbox("Solicitud pendiente", lotes_pendientes)
+        filas_lote = [r for r in recepciones_pendientes if str(r["num_formato"]) == lote_recepcion]
+        fecha_entrega = st.date_input("Fecha de entrega", datetime.date.today(), key="fecha_entrega_recepcion")
+        entrega = st.text_input("Entrega Almacén", key="entrega_almacen_recepcion")
+        recibe = st.text_input("Recibe Granulación", key="recibe_granulacion_recepcion")
+        recibidos = {}
+        comparativa = []
+        for fila in filas_lote:
+            nombre = fila["materia_prima"]
+            real = st.number_input(
+                f"Cantidad real recibida - {nombre}",
+                min_value=0.0,
+                step=1.0,
+                key=f"recibir_{lote_recepcion}_{nombre}",
+            )
+            recibidos[nombre] = real
+            solicitado = float(fila["cantidad_solicitada"])
+            comparativa.append({
+                "Materia prima": nombre,
+                "Solicitado": solicitado,
+                "Recibido": real,
+                "Diferencia": real - solicitado,
+            })
+        st.dataframe(pd.DataFrame(comparativa), use_container_width=True, hide_index=True)
+        if puede_editar and st.button("✅ Guardar recepción y actualizar inventario", use_container_width=True):
+            database.recibir_solicitud(
+                lote_recepcion, recibidos, fecha_entrega, entrega, recibe,
+            )
+            st.success("Recepción guardada e inventario actualizado.")
+            st.rerun()
+    else:
+        st.info("No existen solicitudes pendientes.")
 
     st.divider()
     inicio, fin = rango_fechas("almacen_rango")

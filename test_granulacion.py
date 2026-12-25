@@ -187,3 +187,57 @@ def test_autenticacion_sha256(db_temporal):
     assert database.autenticar_usuario("admin", "admin123", db_temporal)["rol"] == "admin"
     assert database.autenticar_usuario("planta", "planta123", db_temporal)["rol"] == "planta"
     assert database.autenticar_usuario("planta", "incorrecta", db_temporal) is None
+
+
+def test_limpiar_texto_pdf():
+    from app_granulacion import limpiar_texto_pdf, pdf_bytes
+    texto = "SOLICITUD – Molienda — Niño 🏭 áéíóú"
+    limpio = limpiar_texto_pdf(texto)
+    assert "–" not in limpio
+    assert "—" not in limpio
+    assert "🏭" not in limpio
+    limpio.encode("latin-1")
+
+    import pandas as pd
+    pdf = pdf_bytes(pd.DataFrame([{"Descripción": texto}]), "Informe – Producción")
+    assert isinstance(pdf, bytes)
+    assert len(pdf) > 100
+
+
+def test_flujo_solicitud_recepcion_consumo(db_temporal):
+    database.crear_tablas(db_temporal)
+    database.guardar_solicitud_multiples(
+        "LOTE-FLUJO",
+        "Núcleo 3",
+        "2026-12-25",
+        "Operador Planta",
+        {"Carbonato de calcio": 1000, "Melaza": 200},
+        db_temporal,
+    )
+    pendientes = [
+        r for r in database.listar_recepciones(db_path=db_temporal)
+        if r.get("estado") == "Solicitado"
+    ]
+    assert len(pendientes) == 2
+
+    database.recibir_solicitud(
+        "LOTE-FLUJO",
+        {"Carbonato de calcio": 980, "Melaza": 190},
+        "2026-12-26",
+        "Almacén",
+        "Granulación",
+        db_temporal,
+    )
+    database.guardar_consumo({
+        "mes": "2026-12", "fecha": "2026-12-26", "tipo_nucleo": "Núcleo 3",
+        "carbonato_calcio_kg": 500, "dolomita_kg": 0, "melaza_kg": 100,
+        "lignosulfonato_kg": 0, "oxido_magnesio_kg": 0, "yeso_kg": 0,
+        "agua_l": 0, "observaciones": "Consumo de prueba",
+    }, db_temporal)
+
+    saldos = database.calcular_saldo_almacen(
+        database.listar_recepciones(db_path=db_temporal),
+        database.listar_consumos(db_path=db_temporal),
+    )
+    assert saldos["Carbonato de calcio"] == 480
+    assert saldos["Melaza"] == 90
