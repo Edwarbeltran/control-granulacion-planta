@@ -24,9 +24,72 @@ def csv_para_excel(datos, nombre):
 st.markdown(
     """
     <style>
-    .stApp { background-color: #f4f7f5; }
-    [data-testid="stHeader"] { background-color: #16382b; }
-    h1, h2, h3 { color: #16382b; }
+    .stApp, [data-testid="stAppViewContainer"],
+    [data-testid="stMain"], [data-testid="stMainBlockContainer"] {
+        background-color: #F8FAFC;
+        color: #0F172A;
+    }
+    [data-testid="stHeader"] {
+        background-color: #1B4332;
+    }
+    h1, h2, h3, h4, h5, h6,
+    p, span, div, label,
+    [data-testid="stMarkdownContainer"],
+    [data-testid="stMetricLabel"],
+    [data-testid="stMetricValue"],
+    [data-testid="stMetricDelta"],
+    [data-testid="stCaptionContainer"] {
+        color: #0F172A !important;
+    }
+    [data-testid="stMetric"] {
+        background-color: #FFFFFF;
+        border: 1px solid #CBD5E1;
+        border-radius: 0.5rem;
+        padding: 1rem;
+        color: #0F172A;
+    }
+    [data-testid="stForm"] {
+        background-color: #FFFFFF;
+        border: 1px solid #CBD5E1;
+        border-radius: 0.5rem;
+        padding: 1rem;
+        color: #0F172A;
+    }
+    .stTabs [data-baseweb="tab"] {
+        color: #0F172A;
+        background-color: #FFFFFF;
+    }
+    .stTabs [aria-selected="true"] {
+        color: #FFFFFF !important;
+        background-color: #1B4332;
+    }
+    .stTabs [aria-selected="true"] * {
+        color: #FFFFFF !important;
+    }
+    [data-testid="stAlert"] p,
+    [data-testid="stAlert"] span,
+    [data-testid="stAlert"] div {
+        color: #0F172A !important;
+    }
+    .stButton button,
+    .stDownloadButton button,
+    [data-testid="stFormSubmitButton"] button {
+        background-color: #1B4332;
+        color: #FFFFFF !important;
+        border: 1px solid #1B4332;
+    }
+    .stButton button *,
+    .stDownloadButton button *,
+    [data-testid="stFormSubmitButton"] button * {
+        color: #FFFFFF !important;
+    }
+    input, textarea,
+    [data-baseweb="input"] input,
+    [data-baseweb="textarea"] textarea,
+    [data-baseweb="select"] span {
+        color: #0F172A !important;
+        background-color: #FFFFFF !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,

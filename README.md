@@ -41,9 +41,24 @@ Abra la dirección que muestre Streamlit, normalmente
 
 ## Base de datos
 
-La aplicación crea automáticamente `granulacion_planta.db` con tres tablas
-relacionales y activa `PRAGMA foreign_keys = ON`. Si una tabla está vacía,
-se agregan dos registros de demostración mediante `sembrar_datos_demo()`.
+La aplicación usa PostgreSQL permanentemente cuando encuentra `DATABASE_URL`
+en las variables de entorno o en `.streamlit/secrets.toml`. En ese modo,
+SQLAlchemy administra las conexiones y `psycopg2-binary` se comunica con la
+base remota.
+
+Si no existe `DATABASE_URL`, la aplicación crea automáticamente
+`granulacion_planta.db` como respaldo SQLite local y activa
+`PRAGMA foreign_keys = ON`. Si una tabla está vacía, se agregan dos registros
+de demostración mediante `sembrar_datos_demo()`.
+
+Para PostgreSQL en Streamlit Community Cloud, configure:
+
+```toml
+DATABASE_URL = "postgresql://usuario:contraseña@host:5432/base"
+```
+
+El archivo `.streamlit/secrets.toml` debe contenerse fuera de Git y ya está
+incluido en `.gitignore`. `.streamlit/config.toml` sí puede versionarse.
 
 Las tablas son `recepciones_almacen`, `consumo_materias_primas` y
 `produccion_turno`. Los datos demostrativos pueden modificarse desde los

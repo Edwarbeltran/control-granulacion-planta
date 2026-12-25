@@ -1,15 +1,57 @@
-"""Acceso a datos SQLite para la aplicacion de granulation."""
+"""Acceso a datos con PostgreSQL permanente y respaldo SQLite local."""
 
-from pathlib import Path
+import os
 import sqlite3
+from pathlib import Path
+
+from sqlalchemy import create_engine, text
 
 
 DB_NAME = "granulacion_planta.db"
 DB_PATH = Path(__file__).resolve().parent / DB_NAME
 
+_pg_engine = None
+
+
+def obtener_database_url():
+    """Obtiene DATABASE_URL de variables de entorno o de st.secrets."""
+    url = os.getenv("DATABASE_URL")
+    if url:
+        return url
+
+    try:
+        import streamlit as st
+        url = st.secrets.get("DATABASE_URL")
+        if url:
+            return str(url)
+    except Exception:
+        pass
+    return None
+
+
+def usar_postgresql(db_path=None):
+    return db_path is None and obtener_database_url() is not None
+
+
+def get_pg_engine():
+    global _pg_engine
+    if _pg_engine is None:
+        url = obtener_database_url()
+        if not url:
+            raise RuntimeError("DATABASE_URL no esta configurada.")
+        if url.startswith("postgres://"):
+            url = url.replace("postgres://", "postgresql+psycopg2://", 1)
+        elif url.startswith("postgresql://"):
+            url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
+        _pg_engine = create_engine(url, pool_pre_ping=True)
+    return _pg_engine
+
 
 def get_connection(db_path=None):
-    """Abre una conexion SQLite y activa las restricciones de clave foranea."""
+    """Abre PostgreSQL mediante SQLAlchemy o SQLite como respaldo."""
+    if usar_postgresql(db_path):
+        return get_pg_engine().connect()
+
     path = DB_PATH if db_path is None else Path(db_path)
     connection = sqlite3.connect(str(path))
     connection.row_factory = sqlite3.Row
@@ -18,67 +60,133 @@ def get_connection(db_path=None):
 
 
 def crear_tablas(db_path=None):
-    """Crea las tablas operativas si no existen."""
+    """Crea las tablas operativas en el backend seleccionado."""
+    if usar_postgresql(db_path):
+        with get_connection(db_path) as connection:
+            connection.execute(text("""
+                CREATE TABLE IF NOT EXISTS recepciones_almacen (
+                    id BIGSERIAL PRIMARY KEY, num_formato TEXT NOT NULL,
+                    mes TEXT NOT NULL, fecha TEXT NOT NULL, turno TEXT NOT NULL,
+                    tipo_nucleo TEXT NOT NULL CHECK (tipo_nucleo IN ('Núcleo 3', 'Núcleo 5')),
+                    materia_prima TEXT NOT NULL,
+                    unidad TEXT NOT NULL CHECK (unidad IN ('kg', 'L', 'bultos')),
+                    cantidad_solicitada DOUBLE PRECISION NOT NULL,
+                    cantidad_recibida DOUBLE PRECISION NOT NULL,
+                    lote_remision TEXT, entrega_almacen TEXT, recibe_granulacion TEXT,
+                    observaciones TEXT
+                )
+            """))
+            connection.execute(text("""
+                CREATE TABLE IF NOT EXISTS consumo_materias_primas (
+                    id BIGSERIAL PRIMARY KEY, mes TEXT NOT NULL, fecha TEXT NOT NULL,
+                    tipo_nucleo TEXT NOT NULL CHECK (tipo_nucleo IN ('Núcleo 3', 'Núcleo 5')),
+                    carbonato_calcio_kg DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    dolomita_kg DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    melaza_kg DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    lignosulfonato_kg DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    oxido_magnesio_kg DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    yeso_kg DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    agua_l DOUBLE PRECISION NOT NULL DEFAULT 0, observaciones TEXT
+                )
+            """))
+            connection.execute(text("""
+                CREATE TABLE IF NOT EXISTS produccion_turno (
+                    id BIGSERIAL PRIMARY KEY, num_formato TEXT NOT NULL,
+                    fecha TEXT NOT NULL, turno TEXT NOT NULL,
+                    tipo_nucleo TEXT NOT NULL, operador TEXT NOT NULL,
+                    hora_inicio TEXT NOT NULL, hora_fin TEXT NOT NULL,
+                    temp_quemador_c DOUBLE PRECISION NOT NULL,
+                    producto_estandar_kg DOUBLE PRECISION NOT NULL,
+                    fino_kg DOUBLE PRECISION NOT NULL, grueso_kg DOUBLE PRECISION NOT NULL,
+                    total_salida_kg DOUBLE PRECISION NOT NULL,
+                    observaciones TEXT, firma_operador TEXT, firma_supervisor TEXT
+                )
+            """))
+            connection.commit()
+        return
+
     with get_connection(db_path) as connection:
-        connection.executescript(
-            """
+        connection.executescript("""
             CREATE TABLE IF NOT EXISTS recepciones_almacen (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                num_formato TEXT NOT NULL,
-                mes TEXT NOT NULL,
-                fecha TEXT NOT NULL,
-                turno TEXT NOT NULL,
+                id INTEGER PRIMARY KEY AUTOINCREMENT, num_formato TEXT NOT NULL,
+                mes TEXT NOT NULL, fecha TEXT NOT NULL, turno TEXT NOT NULL,
                 tipo_nucleo TEXT NOT NULL CHECK (tipo_nucleo IN ('Núcleo 3', 'Núcleo 5')),
                 materia_prima TEXT NOT NULL,
                 unidad TEXT NOT NULL CHECK (unidad IN ('kg', 'L', 'bultos')),
-                cantidad_solicitada REAL NOT NULL,
-                cantidad_recibida REAL NOT NULL,
-                lote_remision TEXT,
-                entrega_almacen TEXT,
-                recibe_granulacion TEXT,
+                cantidad_solicitada REAL NOT NULL, cantidad_recibida REAL NOT NULL,
+                lote_remision TEXT, entrega_almacen TEXT, recibe_granulacion TEXT,
                 observaciones TEXT
             );
-
             CREATE TABLE IF NOT EXISTS consumo_materias_primas (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                mes TEXT NOT NULL,
-                fecha TEXT NOT NULL,
-                tipo_nucleo TEXT NOT NULL CHECK (tipo_nucleo IN ('Núcleo 3', 'Núcleo 5')),
-                carbonato_calcio_kg REAL NOT NULL DEFAULT 0,
-                dolomita_kg REAL NOT NULL DEFAULT 0,
-                melaza_kg REAL NOT NULL DEFAULT 0,
-                lignosulfonato_kg REAL NOT NULL DEFAULT 0,
-                oxido_magnesio_kg REAL NOT NULL DEFAULT 0,
-                yeso_kg REAL NOT NULL DEFAULT 0,
-                agua_l REAL NOT NULL DEFAULT 0,
-                observaciones TEXT
+                id INTEGER PRIMARY KEY AUTOINCREMENT, mes TEXT NOT NULL,
+                fecha TEXT NOT NULL, tipo_nucleo TEXT NOT NULL CHECK (tipo_nucleo IN ('Núcleo 3', 'Núcleo 5')),
+                carbonato_calcio_kg REAL NOT NULL DEFAULT 0, dolomita_kg REAL NOT NULL DEFAULT 0,
+                melaza_kg REAL NOT NULL DEFAULT 0, lignosulfonato_kg REAL NOT NULL DEFAULT 0,
+                oxido_magnesio_kg REAL NOT NULL DEFAULT 0, yeso_kg REAL NOT NULL DEFAULT 0,
+                agua_l REAL NOT NULL DEFAULT 0, observaciones TEXT
             );
-
             CREATE TABLE IF NOT EXISTS produccion_turno (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                num_formato TEXT NOT NULL,
-                fecha TEXT NOT NULL,
-                turno TEXT NOT NULL CHECK (turno IN ('Mañana', 'Tarde', 'Noche')),
+                id INTEGER PRIMARY KEY AUTOINCREMENT, num_formato TEXT NOT NULL,
+                fecha TEXT NOT NULL, turno TEXT NOT NULL,
                 tipo_nucleo TEXT NOT NULL CHECK (tipo_nucleo IN ('Núcleo 3', 'Núcleo 5')),
-                operador TEXT NOT NULL,
-                hora_inicio TEXT NOT NULL,
-                hora_fin TEXT NOT NULL,
-                temp_quemador_c REAL NOT NULL,
-                producto_estandar_kg REAL NOT NULL,
-                fino_kg REAL NOT NULL,
-                grueso_kg REAL NOT NULL,
-                total_salida_kg REAL NOT NULL,
-                observaciones TEXT,
-                firma_operador TEXT,
-                firma_supervisor TEXT
+                operador TEXT NOT NULL, hora_inicio TEXT NOT NULL, hora_fin TEXT NOT NULL,
+                temp_quemador_c REAL NOT NULL, producto_estandar_kg REAL NOT NULL,
+                fino_kg REAL NOT NULL, grueso_kg REAL NOT NULL, total_salida_kg REAL NOT NULL,
+                observaciones TEXT, firma_operador TEXT, firma_supervisor TEXT
             );
-            """
-        )
+        """)
 
 
 def sembrar_datos_demo(db_path=None):
     """Inserta dos registros por tabla solo cuando la tabla esta vacia."""
     crear_tablas(db_path)
+
+    if usar_postgresql(db_path):
+        with get_connection(db_path) as connection:
+            tablas = (
+                ("recepciones_almacen", "SELECT COUNT(*) AS total FROM recepciones_almacen"),
+                ("consumo_materias_primas", "SELECT COUNT(*) AS total FROM consumo_materias_primas"),
+                ("produccion_turno", "SELECT COUNT(*) AS total FROM produccion_turno"),
+            )
+            if connection.execute(text(tablas[0][1])).scalar_one() == 0:
+                connection.execute(text("""INSERT INTO recepciones_almacen
+                    (num_formato, mes, fecha, turno, tipo_nucleo, materia_prima, unidad,
+                     cantidad_solicitada, cantidad_recibida, lote_remision, entrega_almacen,
+                     recibe_granulacion, observaciones)
+                    VALUES (:num_formato, :mes, :fecha, :turno, :tipo_nucleo, :materia_prima,
+                            :unidad, :cantidad_solicitada, :cantidad_recibida, :lote_remision,
+                            :entrega_almacen, :recibe_granulacion, :observaciones)"""),
+                    [
+                        {"num_formato":"RA-001","mes":"2026-12","fecha":"2026-12-20","turno":"Mañana","tipo_nucleo":"Núcleo 3","materia_prima":"Carbonato de calcio","unidad":"kg","cantidad_solicitada":1000,"cantidad_recibida":980,"lote_remision":"L-1001","entrega_almacen":"Operador Almacén","recibe_granulacion":"Operador Granulación","observaciones":"Pesaje muestra diferencia."},
+                        {"num_formato":"RA-002","mes":"2026-12","fecha":"2026-12-21","turno":"Tarde","tipo_nucleo":"Núcleo 5","materia_prima":"Dolomita","unidad":"kg","cantidad_solicitada":800,"cantidad_recibida":800,"lote_remision":"L-1002","entrega_almacen":"Operador Almacén","recibe_granulacion":"Operador Granulación","observaciones":"Recepción completa."},
+                    ])
+            if connection.execute(text(tablas[1][1])).scalar_one() == 0:
+                connection.execute(text("""INSERT INTO consumo_materias_primas
+                    (mes, fecha, tipo_nucleo, carbonato_calcio_kg, dolomita_kg, melaza_kg,
+                     lignosulfonato_kg, oxido_magnesio_kg, yeso_kg, agua_l, observaciones)
+                    VALUES (:mes, :fecha, :tipo_nucleo, :carbonato_calcio_kg, :dolomita_kg,
+                            :melaza_kg, :lignosulfonato_kg, :oxido_magnesio_kg, :yeso_kg,
+                            :agua_l, :observaciones)"""),
+                    [
+                        {"mes":"2026-12","fecha":"2026-12-20","tipo_nucleo":"Núcleo 3","carbonato_calcio_kg":620,"dolomita_kg":0,"melaza_kg":95,"lignosulfonato_kg":18,"oxido_magnesio_kg":24,"yeso_kg":32,"agua_l":150,"observaciones":"Lote demostrativo."},
+                        {"mes":"2026-12","fecha":"2026-12-21","tipo_nucleo":"Núcleo 5","carbonato_calcio_kg":0,"dolomita_kg":680,"melaza_kg":90,"lignosulfonato_kg":16,"oxido_magnesio_kg":22,"yeso_kg":28,"agua_l":140,"observaciones":"Lote demostrativo."},
+                    ])
+            if connection.execute(text(tablas[2][1])).scalar_one() == 0:
+                connection.execute(text("""INSERT INTO produccion_turno
+                    (num_formato, fecha, turno, tipo_nucleo, operador, hora_inicio, hora_fin,
+                     temp_quemador_c, producto_estandar_kg, fino_kg, grueso_kg,
+                     total_salida_kg, observaciones, firma_operador, firma_supervisor)
+                    VALUES (:num_formato, :fecha, :turno, :tipo_nucleo, :operador,
+                            :hora_inicio, :hora_fin, :temp_quemador_c,
+                            :producto_estandar_kg, :fino_kg, :grueso_kg,
+                            :total_salida_kg, :observaciones, :firma_operador, :firma_supervisor)"""),
+                    [
+                        {"num_formato":"PG-001","fecha":"2026-12-20","turno":"Mañana","tipo_nucleo":"Núcleo 3","operador":"Operador Demo","hora_inicio":"06:00","hora_fin":"14:00","temp_quemador_c":680,"producto_estandar_kg":750,"fino_kg":85,"grueso_kg":65,"total_salida_kg":900,"observaciones":"Turno demostrativo.","firma_operador":"OP-100","firma_supervisor":"SUP-100"},
+                        {"num_formato":"PG-002","fecha":"2026-12-21","turno":"Noche","tipo_nucleo":"Núcleo 5","operador":"Operador Demo","hora_inicio":"22:00","hora_fin":"06:00","temp_quemador_c":690,"producto_estandar_kg":810,"fino_kg":70,"grueso_kg":60,"total_salida_kg":940,"observaciones":"Turno demostrativo.","firma_operador":"OP-101","firma_supervisor":"SUP-101"},
+                    ])
+            connection.commit()
+        return
+
     with get_connection(db_path) as connection:
         if connection.execute("SELECT COUNT(*) FROM recepciones_almacen").fetchone()[0] == 0:
             connection.executemany(
@@ -152,36 +260,35 @@ def calcular_total_mezclado_nucleo_5(dolomita, melaza, lignosulfonato, oxido, ye
 
 def guardar_recepcion(datos, db_path=None):
     with get_connection(db_path) as connection:
-        connection.execute(
-            """INSERT INTO recepciones_almacen
+        sql = """INSERT INTO recepciones_almacen
             (num_formato, mes, fecha, turno, tipo_nucleo, materia_prima, unidad,
              cantidad_solicitada, cantidad_recibida, lote_remision, entrega_almacen,
              recibe_granulacion, observaciones)
             VALUES (:num_formato, :mes, :fecha, :turno, :tipo_nucleo, :materia_prima,
                     :unidad, :cantidad_solicitada, :cantidad_recibida, :lote_remision,
-                    :entrega_almacen, :recibe_granulacion, :observaciones)""",
-            datos,
-        )
+                    :entrega_almacen, :recibe_granulacion, :observaciones)"""
+        connection.execute(text(sql), datos) if usar_postgresql(db_path) else connection.execute(sql, datos)
+        if usar_postgresql(db_path):
+            connection.commit()
 
 
 def guardar_consumo(datos, db_path=None):
     with get_connection(db_path) as connection:
-        connection.execute(
-            """INSERT INTO consumo_materias_primas
+        sql = """INSERT INTO consumo_materias_primas
             (mes, fecha, tipo_nucleo, carbonato_calcio_kg, dolomita_kg,
              melaza_kg, lignosulfonato_kg, oxido_magnesio_kg, yeso_kg,
              agua_l, observaciones)
             VALUES (:mes, :fecha, :tipo_nucleo, :carbonato_calcio_kg,
                     :dolomita_kg, :melaza_kg, :lignosulfonato_kg,
-                    :oxido_magnesio_kg, :yeso_kg, :agua_l, :observaciones)""",
-            datos,
-        )
+                    :oxido_magnesio_kg, :yeso_kg, :agua_l, :observaciones)"""
+        connection.execute(text(sql), datos) if usar_postgresql(db_path) else connection.execute(sql, datos)
+        if usar_postgresql(db_path):
+            connection.commit()
 
 
 def guardar_produccion(datos, db_path=None):
     with get_connection(db_path) as connection:
-        connection.execute(
-            """INSERT INTO produccion_turno
+        sql = """INSERT INTO produccion_turno
             (num_formato, fecha, turno, tipo_nucleo, operador, hora_inicio,
              hora_fin, temp_quemador_c, producto_estandar_kg, fino_kg, grueso_kg,
              total_salida_kg, observaciones, firma_operador, firma_supervisor)
@@ -189,48 +296,79 @@ def guardar_produccion(datos, db_path=None):
                     :hora_inicio, :hora_fin, :temp_quemador_c,
                     :producto_estandar_kg, :fino_kg, :grueso_kg,
                     :total_salida_kg, :observaciones, :firma_operador,
-                    :firma_supervisor)""",
-            datos,
-        )
+                    :firma_supervisor)"""
+        connection.execute(text(sql), datos) if usar_postgresql(db_path) else connection.execute(sql, datos)
+        if usar_postgresql(db_path):
+            connection.commit()
 
 
 def listar_recepciones(mes=None, tipo_nucleo=None, db_path=None):
     clauses = []
-    params = []
-    if mes:
-        clauses.append("mes = ?")
-        params.append(mes)
-    if tipo_nucleo and tipo_nucleo != "Todos":
-        clauses.append("tipo_nucleo = ?")
-        params.append(tipo_nucleo)
+    params = {}
+    if usar_postgresql(db_path):
+        if mes:
+            clauses.append("mes = :mes")
+            params["mes"] = mes
+        if tipo_nucleo and tipo_nucleo != "Todos":
+            clauses.append("tipo_nucleo = :tipo_nucleo")
+            params["tipo_nucleo"] = tipo_nucleo
+    else:
+        sqlite_params = []
+        if mes:
+            clauses.append("mes = ?")
+            sqlite_params.append(mes)
+        if tipo_nucleo and tipo_nucleo != "Todos":
+            clauses.append("tipo_nucleo = ?")
+            sqlite_params.append(tipo_nucleo)
+        params = sqlite_params
     query = "SELECT * FROM recepciones_almacen"
     if clauses:
         query += " WHERE " + " AND ".join(clauses)
     query += " ORDER BY fecha DESC, id DESC"
     with get_connection(db_path) as connection:
-        return [dict(row) for row in connection.execute(query, params).fetchall()]
+        if usar_postgresql(db_path):
+            rows = connection.execute(text(query), params).mappings().all()
+            return [dict(row) for row in rows]
+        rows = connection.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
 
 
 def listar_consumos(tipo_nucleo=None, mes=None, db_path=None):
     clauses = []
-    params = []
-    if tipo_nucleo:
-        clauses.append("tipo_nucleo = ?")
-        params.append(tipo_nucleo)
-    if mes:
-        clauses.append("mes = ?")
-        params.append(mes)
+    params = {}
+    if usar_postgresql(db_path):
+        if tipo_nucleo:
+            clauses.append("tipo_nucleo = :tipo_nucleo")
+            params["tipo_nucleo"] = tipo_nucleo
+        if mes:
+            clauses.append("mes = :mes")
+            params["mes"] = mes
+    else:
+        sqlite_params = []
+        if tipo_nucleo:
+            clauses.append("tipo_nucleo = ?")
+            sqlite_params.append(tipo_nucleo)
+        if mes:
+            clauses.append("mes = ?")
+            sqlite_params.append(mes)
+        params = sqlite_params
     query = "SELECT * FROM consumo_materias_primas"
     if clauses:
         query += " WHERE " + " AND ".join(clauses)
     query += " ORDER BY fecha DESC, id DESC"
     with get_connection(db_path) as connection:
-        return [dict(row) for row in connection.execute(query, params).fetchall()]
+        if usar_postgresql(db_path):
+            rows = connection.execute(text(query), params).mappings().all()
+            return [dict(row) for row in rows]
+        rows = connection.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
 
 
 def listar_produccion(db_path=None):
     with get_connection(db_path) as connection:
-        rows = connection.execute(
-            "SELECT * FROM produccion_turno ORDER BY fecha DESC, id DESC"
-        ).fetchall()
+        query = "SELECT * FROM produccion_turno ORDER BY fecha DESC, id DESC"
+        if usar_postgresql(db_path):
+            rows = connection.execute(text(query)).mappings().all()
+        else:
+            rows = connection.execute(query).fetchall()
         return [dict(row) for row in rows]
