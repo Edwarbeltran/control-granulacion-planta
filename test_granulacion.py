@@ -67,3 +67,42 @@ def test_guardar_consumo_nucleo_5(db_temporal):
             "FROM consumo_materias_primas"
         ).fetchone()
     assert fila == ("Núcleo 5", 650, 120)
+
+
+def test_eliminar_por_id(db_temporal):
+    database.crear_tablas(db_temporal)
+    datos = {
+        "mes": "2026-12",
+        "fecha": "2026-12-25",
+        "tipo_nucleo": "Núcleo 3",
+        "carbonato_calcio_kg": 600,
+        "dolomita_kg": 0,
+        "melaza_kg": 80,
+        "lignosulfonato_kg": 20,
+        "oxido_magnesio_kg": 15,
+        "yeso_kg": 30,
+        "agua_l": 100,
+        "observaciones": "Registro para eliminar",
+    }
+    database.guardar_consumo(datos, db_temporal)
+    registros = database.listar_consumos(tipo_nucleo="Núcleo 3", db_path=db_temporal)
+    id_registro = registros[0]["id"]
+
+    database.eliminar_por_id("consumo_materias_primas", id_registro, db_temporal)
+
+    assert database.listar_consumos(tipo_nucleo="Núcleo 3", db_path=db_temporal) == []
+
+
+def test_filtrado_previo_a_exportar():
+    registros = [
+        {"id": 1, "fecha": "2026-12-20", "turno": "Mañana", "tipo_nucleo": "Núcleo 3"},
+        {"id": 2, "fecha": "2026-12-21", "turno": "Noche", "tipo_nucleo": "Núcleo 5"},
+        {"id": 3, "fecha": "2026-11-10", "turno": "Mañana", "tipo_nucleo": "Núcleo 3"},
+    ]
+
+    filtrados = database.filtrar_registros(
+        registros,
+        {"mes": "2026-12", "turno": "Mañana", "tipo_nucleo": "Núcleo 3"},
+    )
+
+    assert filtrados == [registros[0]]

@@ -372,3 +372,46 @@ def listar_produccion(db_path=None):
         else:
             rows = connection.execute(query).fetchall()
         return [dict(row) for row in rows]
+
+
+def eliminar_por_id(tabla, id_registro, db_path=None):
+    """Elimina un registro por ID permitiendo únicamente las tablas operativas."""
+    tablas_permitidas = {
+        "recepciones_almacen",
+        "consumo_materias_primas",
+        "produccion_turno",
+    }
+    if tabla not in tablas_permitidas:
+        raise ValueError("Tabla no permitida para eliminación.")
+
+    with get_connection(db_path) as connection:
+        if usar_postgresql(db_path):
+            connection.execute(
+                text(f'DELETE FROM "{tabla}" WHERE id = :id_registro'),
+                {"id_registro": int(id_registro)},
+            )
+            connection.commit()
+        else:
+            connection.execute(
+                f'DELETE FROM "{tabla}" WHERE id = ?',
+                (int(id_registro),),
+            )
+
+
+def filtrar_registros(registros, filtros):
+    """Aplica filtros exactos a una lista antes de construir la exportación CSV."""
+    resultado = list(registros)
+    for campo, valor in filtros.items():
+        if not valor:
+            continue
+        if campo == "mes":
+            resultado = [
+                fila for fila in resultado
+                if str(fila.get("mes") or str(fila.get("fecha", ""))[:7]) == str(valor)
+            ]
+        else:
+            resultado = [
+                fila for fila in resultado
+                if str(fila.get(campo, "")) == str(valor)
+            ]
+    return resultado
