@@ -241,3 +241,51 @@ def test_flujo_solicitud_recepcion_consumo(db_temporal):
     )
     assert saldos["Carbonato de calcio"] == 480
     assert saldos["Melaza"] == 90
+
+
+def test_reiniciar_datos_operativos_no_borra_usuarios(db_temporal):
+    database.sembrar_operadores_y_usuarios(db_temporal)
+    database.guardar_consumo({
+        "mes": "2026-12", "fecha": "2026-12-25", "tipo_nucleo": "Núcleo 3",
+        "carbonato_calcio_kg": 100, "dolomita_kg": 0, "melaza_kg": 10,
+        "lignosulfonato_kg": 5, "oxido_magnesio_kg": 2, "yeso_kg": 3,
+        "agua_l": 20, "observaciones": "Dato operativo",
+    }, db_temporal)
+
+    database.reiniciar_datos_produccion(db_temporal)
+
+    assert database.listar_consumos(db_path=db_temporal) == []
+    assert database.autenticar_usuario("admin", "admin123", db_temporal)["rol"] == "admin"
+    assert len(database.listar_operadores(db_path=db_temporal)) == 4
+
+
+def test_guardar_filas_editadas_actualiza_y_elimina(db_temporal):
+    database.crear_tablas(db_temporal)
+    database.guardar_consumo({
+        "mes": "2026-12", "fecha": "2026-12-25", "tipo_nucleo": "Núcleo 3",
+        "carbonato_calcio_kg": 100, "dolomita_kg": 0, "melaza_kg": 10,
+        "lignosulfonato_kg": 5, "oxido_magnesio_kg": 2, "yeso_kg": 3,
+        "agua_l": 20, "observaciones": "Antes",
+    }, db_temporal)
+    original = database.listar_consumos(db_path=db_temporal)
+    editado = [dict(original[0])]
+    editado[0]["observaciones"] = "Editado"
+
+    database.guardar_filas_editadas(
+        "consumo_materias_primas",
+        original,
+        editado,
+        ["observaciones"],
+        db_temporal,
+    )
+    assert database.listar_consumos(db_path=db_temporal)[0]["observaciones"] == "Editado"
+
+    eliminados = database.guardar_filas_editadas(
+        "consumo_materias_primas",
+        database.listar_consumos(db_path=db_temporal),
+        [],
+        ["observaciones"],
+        db_temporal,
+    )
+    assert eliminados
+    assert database.listar_consumos(db_path=db_temporal) == []

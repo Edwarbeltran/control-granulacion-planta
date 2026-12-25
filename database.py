@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, text
 
 DB_NAME = "granulacion_planta.db"
 DB_PATH = Path(__file__).resolve().parent / DB_NAME
+RESET_MARKER = Path(__file__).resolve().parent / ".datos_reiniciados"
 
 COMPOSICION_NUCLEOS = {
     "Núcleo 3": [
@@ -244,6 +245,9 @@ def crear_tablas(db_path=None):
 
 def sembrar_datos_demo(db_path=None):
     """Inserta dos registros por tabla solo cuando la tabla esta vacia."""
+    if db_path is None and RESET_MARKER.exists():
+        crear_tablas(db_path)
+        return
     crear_tablas(db_path)
 
     if usar_postgresql(db_path):
@@ -712,6 +716,128 @@ def listar_produccion(db_path=None):
         else:
             rows = connection.execute(query).fetchall()
         return [dict(row) for row in rows]
+
+
+def reiniciar_datos_produccion(db_path=None):
+    """Vacía todas las tablas operativas sin borrar usuarios ni operadores."""
+    crear_tablas(db_path)
+    tablas = (
+        "recepciones_almacen",
+        "consumo_materias_primas",
+        "produccion_turno",
+        "produccion_molienda",
+    )
+    with get_connection(db_path) as connection:
+        for tabla in tablas:
+            if usar_postgresql(db_path):
+                connection.execute(text(f'DELETE FROM "{tabla}"'))
+            else:
+                connection.execute(f'DELETE FROM "{tabla}"')
+        if usar_postgresql(db_path):
+            connection.commit()
+    if db_path is None:
+        RESET_MARKER.write_text("reiniciado", encoding="utf-8")
+
+
+def guardar_filas_editadas(tabla, filas_originales, filas_editadas,
+                           columnas_permitidas, db_path=None):
+    """
+    Actualiza filas existentes y elimina las filas que desaparecieron.
+    Las filas nuevas se devuelven al llamador para que el formulario decida.
+    """
+    tablas_permitidas = {
+        "recepciones_almacen",
+        "consumo_materias_primas",
+        "produccion_turno",
+        "produccion_molienda",
+    }
+    if tabla not in tablas_permitidas:
+        raise ValueError("Tabla no permitida para edición.")
+
+    ids_originales = {
+        int(fila["id"]) for fila in filas_originales
+        if fila.get("id") is not None
+    }
+    ids_editados = {
+        int(fila["id"]) for fila in filas_editadas
+        if fila.get("id") is not None
+    }
+    ids_eliminados = ids_originales - ids_editados
+
+    with get_connection(db_path) as connection:
+        for fila in filas_editadas:
+            id_registro = fila.get("id")
+            if id_registro is None:
+                continue
+            valores = {
+                columna: fila.get(columna)
+                for columna in columnas_permitidas
+                if columna in fila
+            }
+            nombre_columna_lote = "N° de lote"
+            if nombre_columna_lote in fila:
+                valores["num_formato"] = fila[nombre_columna_lote]
+            columnas_reales = {
+                "recepciones_almacen": {
+                    "id","num_formato","mes","fecha","turno","tipo_nucleo","materia_prima",
+                    "unidad","cantidad_solicitada","cantidad_recibida","lote_remision",
+                    "entrega_almacen","recibe_granulacion","observaciones",
+                    "fecha_solicitud","fecha_entrega","estado","solicitado_por",
+                },
+                "consumo_materias_primas": {
+                    "id","mes","fecha","tipo_nucleo","carbonato_calcio_kg","dolomita_kg",
+                    "melaza_kg","lignosulfonato_kg","oxido_magnesio_kg","yeso_kg","agua_l","observaciones",
+                },
+                "produccion_turno": {
+                    "id","num_formato","fecha","turno","tipo_nucleo","operador","hora_inicio",
+                    "hora_fin","temp_quemador_c","producto_estandar_kg","fino_kg","grueso_kg",
+                    "total_salida_kg","observaciones","firma_operador","firma_supervisor",
+                },
+                "produccion_molienda": {
+                    "id","fecha","turno","numero_lote","operador","materia_prima","entrada_kg",
+                    "molido_kg","merma_kg","rendimiento_pct","hora_inicio","hora_fin","observaciones",
+                },
+            }
+            valores = {
+                columna: valor
+                for columna, valor in valores.items()
+                if columna in columnas_reales[tabla]
+            }
+            if not valores:
+                continue
+            asignaciones = ", ".join(
+                f'"{columna}" = :{columna}' for columna in valores
+            )
+            parametros = dict(valores)
+            parametros["id_registro"] = int(id_registro)
+            if usar_postgresql(db_path):
+                connection.execute(
+                    text(f'UPDATE "{tabla}" SET {asignaciones} WHERE id = :id_registro'),
+                    parametros,
+                )
+            else:
+                asignaciones_sql = ", ".join(
+                    f'"{columna}" = ?' for columna in valores
+                )
+                connection.execute(
+                    f'UPDATE "{tabla}" SET {asignaciones_sql} WHERE id = ?',
+                    list(valores.values()) + [int(id_registro)],
+                )
+
+        for id_registro in ids_eliminados:
+            if usar_postgresql(db_path):
+                connection.execute(
+                    text(f'DELETE FROM "{tabla}" WHERE id = :id_registro'),
+                    {"id_registro": id_registro},
+                )
+            else:
+                connection.execute(
+                    f'DELETE FROM "{tabla}" WHERE id = ?',
+                    (id_registro,),
+                )
+        if usar_postgresql(db_path):
+            connection.commit()
+    return sorted(ids_eliminados)
 
 
 def eliminar_por_id(tabla, id_registro, db_path=None):

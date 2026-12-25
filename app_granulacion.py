@@ -78,6 +78,19 @@ with st.sidebar:
                     database.agregar_operador(codigo_operador.strip(), nombre_operador.strip(), area_operador)
                     st.success("Operador agregado.")
                     st.rerun()
+        with st.expander("⚙️ Administración de Base de Datos"):
+            confirmar_reinicio = st.checkbox(
+                "⚠️ Confirmo que quiero eliminar permanentemente todos los datos operativos",
+                key="confirmar_reinicio_operativo",
+            )
+            if st.button(
+                "🧹 Dejar Inventario y Registros en Cero (0.00)",
+                disabled=not confirmar_reinicio,
+                use_container_width=True,
+            ):
+                database.reiniciar_datos_produccion()
+                st.success("Datos operativos reiniciados. Inventario en 0.00.")
+                st.rerun()
 
 
 def rango_fechas(clave):
@@ -142,6 +155,49 @@ def pdf_bytes(df, titulo):
             pdf.cell(ancho, 6, limpiar_texto_pdf(str(valor))[:18], border=1)
         pdf.ln()
     return bytes(pdf.output())
+
+
+def tabla_interactiva_historica(tabla, df, clave, puede_editar):
+    """Muestra un editor Excel en modo edición y una tabla normal en solo lectura."""
+    if puede_editar:
+        registros_originales = df.to_dict("records")
+        editado = st.data_editor(
+            df,
+            num_rows="dynamic",
+            hide_index=True,
+            use_container_width=True,
+            disabled=["id"],
+            key=f"{clave}_editor",
+        )
+        ids_originales = {int(r["id"]) for r in registros_originales if r.get("id") is not None}
+        ids_editados = {
+            int(r["id"]) for r in editado.to_dict("records")
+            if r.get("id") is not None
+        }
+        eliminados = sorted(ids_originales - ids_editados)
+        confirmacion_eliminacion = True
+        if eliminados:
+            confirmacion_eliminacion = st.checkbox(
+                "⚠️ Confirmo la eliminación permanente de las filas seleccionadas",
+                key=f"{clave}_confirmar_editor",
+            )
+        if st.button(
+            "💾 Guardar cambios editados en la tabla",
+            key=f"{clave}_guardar_editor",
+            use_container_width=True,
+            disabled=not confirmacion_eliminacion,
+        ):
+            columnas = [columna for columna in df.columns if columna != "id"]
+            database.guardar_filas_editadas(
+                tabla,
+                registros_originales,
+                editado.to_dict("records"),
+                columnas,
+            )
+            st.success("Cambios guardados y/o filas eliminadas.")
+            st.rerun()
+        return
+    st.dataframe(df, use_container_width=True, hide_index=True)
 
 
 def descargas_duales(df, prefijo, clave, titulo):
@@ -324,7 +380,12 @@ with pestañas[0]:
     recepciones_filtradas = filtrar_fechas(database.listar_recepciones(), inicio, fin)
     df_recepciones = pd.DataFrame(recepciones_filtradas).rename(columns={"num_formato": "N° de lote"}) if recepciones_filtradas else pd.DataFrame()
     if not df_recepciones.empty:
-        st.dataframe(df_recepciones, use_container_width=True, hide_index=True)
+        tabla_interactiva_historica(
+            "recepciones_almacen",
+            df_recepciones,
+            "historial_almacen",
+            puede_editar,
+        )
         descargas_duales(df_recepciones, "almacen_granulacion", "almacen", "ALMACÉN DE GRANULACIÓN")
     if puede_editar:
         eliminar_confirmado("recepciones_almacen", recepciones_filtradas, "eliminar_almacen")
@@ -357,7 +418,12 @@ with pestañas[1]:
     consumos = filtrar_fechas(database.listar_consumos(tipo_nucleo=tipo_consumo), inicio, fin)
     if consumos:
         df_consumo = pd.DataFrame(consumos)
-        st.dataframe(df_consumo, use_container_width=True, hide_index=True)
+        tabla_interactiva_historica(
+            "consumo_materias_primas",
+            df_consumo,
+            "historial_consumo",
+            puede_editar,
+        )
         descargas_duales(df_consumo, "consumo_materias_primas", "consumo", "CONSUMO DE MATERIAS PRIMAS")
     if puede_editar:
         eliminar_confirmado("consumo_materias_primas", consumos, "eliminar_consumo")
@@ -406,7 +472,12 @@ with pestañas[2]:
         df_prod=pd.DataFrame(producciones).rename(columns={"num_formato":"N° de lote"})
         for porcentaje,columna in (("% Estándar","producto_estandar_kg"),("% Fino","fino_kg"),("% Grueso","grueso_kg")):
             df_prod[porcentaje]=(df_prod[columna]/df_prod["total_salida_kg"].replace(0,pd.NA)*100).fillna(0).round(2)
-        st.dataframe(df_prod,use_container_width=True,hide_index=True)
+        tabla_interactiva_historica(
+            "produccion_turno",
+            df_prod,
+            "historial_produccion",
+            puede_editar,
+        )
         descargas_duales(df_prod,"produccion_granulacion","prod_gran","PRODUCCIÓN DEL TURNO – GRANULACIÓN")
     if puede_editar:
         eliminar_confirmado("produccion_turno",producciones,"eliminar_prod")
@@ -445,7 +516,12 @@ with pestañas[3]:
     molienda=filtrar_fechas(database.listar_molienda(),inicio,fin)
     if molienda:
         df_molienda=pd.DataFrame(molienda)
-        st.dataframe(df_molienda,use_container_width=True,hide_index=True)
+        tabla_interactiva_historica(
+            "produccion_molienda",
+            df_molienda,
+            "historial_molienda",
+            puede_editar,
+        )
         descargas_duales(df_molienda,"produccion_molienda","molienda","PRODUCCIÓN DE MOLIENDA")
     if puede_editar:
         eliminar_confirmado("produccion_molienda",molienda,"eliminar_molienda")
