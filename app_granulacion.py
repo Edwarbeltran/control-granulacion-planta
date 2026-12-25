@@ -153,8 +153,7 @@ st.caption("Digitalización de formatos operativos - área de fertilizantes mine
 
 pestañas = st.tabs([
     "📥 Recepción Almacén → Granulación",
-    "🧪 Consumo Núcleo 3",
-    "🧪 Consumo Núcleo 5",
+    "🧪 Consumo de Materias Primas",
     "⚙️ Producción del Turno – Granulación",
 ])
 
@@ -164,20 +163,29 @@ with pestañas[0]:
     c1, c2, c3, c4 = st.columns(4)
     with c1:
         num_lote_recepcion = st.text_input("N° de lote")
-        fecha = st.date_input("Fecha", datetime.date.today())
+        tipo_nucleo = st.selectbox("Tipo de núcleo", ["Núcleo 3", "Núcleo 5"], key="recepcion_tipo_nucleo")
+        fecha_solicitud = st.date_input("Fecha de solicitud", datetime.date.today(), key="recepcion_fecha_solicitud")
         turno = st.selectbox("Turno", ["Mañana", "Tarde", "Noche"])
     with c2:
-        tipo_nucleo = st.selectbox("Tipo de núcleo", ["Núcleo 3", "Núcleo 5"])
-        materia_prima = st.text_input("Materia prima")
+        materias_por_nucleo = {
+            "Núcleo 3": ["Carbonato de calcio", "Melaza", "Lignosulfonato", "Óxido de magnesio", "Yeso", "Agua"],
+            "Núcleo 5": ["Dolomita", "Melaza", "Lignosulfonato", "Óxido de magnesio", "Yeso", "Agua"],
+        }
+        materia_prima = st.selectbox("Materia prima", materias_por_nucleo[tipo_nucleo])
         unidad = st.selectbox("Unidad", ["kg", "L", "bultos"])
+        fecha_entrega = st.date_input("Fecha de entrega", datetime.date.today(), key="recepcion_fecha_entrega")
     with c3:
         cantidad_solicitada = st.number_input("Cantidad solicitada", min_value=0.0, step=1.0)
         cantidad_recibida = st.number_input("Cantidad recibida", min_value=0.0, step=1.0)
         lote_remision = st.text_input("Lote / remisión")
+        diferencia = database.calcular_diferencia_recepcion(cantidad_solicitada, cantidad_recibida)
+        st.metric("Diferencia recibida", f"{diferencia:,.2f}")
     with c4:
         entrega_almacen = st.text_input("Entrega Almacén")
         recibe_granulacion = st.text_input("Recibe Granulación")
         observaciones = st.text_area("Observaciones")
+        dias_entrega = database.calcular_dias_entrega(fecha_solicitud, fecha_entrega)
+        st.metric("Días de entrega", dias_entrega)
 
     if cantidad_recibida < cantidad_solicitada:
         st.warning("⚠️ Atención: la cantidad recibida es menor que la solicitada.")
@@ -186,8 +194,8 @@ with pestañas[0]:
     if guardar:
         database.guardar_recepcion({
             "num_formato": num_lote_recepcion,
-            "mes": fecha.strftime("%Y-%m"),
-            "fecha": fecha.isoformat(),
+            "mes": fecha_solicitud.strftime("%Y-%m"),
+            "fecha": fecha_solicitud.isoformat(),
             "turno": turno,
             "tipo_nucleo": tipo_nucleo,
             "materia_prima": materia_prima,
@@ -198,6 +206,8 @@ with pestañas[0]:
             "entrega_almacen": entrega_almacen,
             "recibe_granulacion": recibe_granulacion,
             "observaciones": observaciones,
+            "fecha_solicitud": fecha_solicitud.isoformat(),
+            "fecha_entrega": fecha_entrega.isoformat(),
         })
         st.success("Recepción guardada correctamente.")
         st.rerun()
@@ -221,110 +231,65 @@ with pestañas[0]:
 
     seccion_eliminar("recepciones_almacen", recepciones, "eliminar_recepcion")
 
-# Pestaña 2: Consumo Núcleo 3
+# Pestaña 2: Consumo dinámico
 with pestañas[1]:
-    st.subheader("🧪 Consumo Núcleo 3")
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        fecha_n3 = st.date_input("Fecha", datetime.date.today(), key="fecha_n3")
-        carbonato = st.number_input("Carbonato de calcio (kg)", 0.0, step=1.0)
-        melaza_n3 = st.number_input("Melaza (kg)", 0.0, step=1.0)
-    with c2:
-        ligno_n3 = st.number_input("Lignosulfonato (kg)", 0.0, step=1.0)
-        oxido_n3 = st.number_input("Óxido de magnesio (kg)", 0.0, step=1.0)
-        yeso_n3 = st.number_input("Yeso (kg)", 0.0, step=1.0)
-    with c3:
-        agua_n3 = st.number_input("Agua (L)", 0.0, step=1.0)
-        observ_n3 = st.text_area("Observaciones", key="obs_n3")
+    st.subheader("🧪 Consumo de Materias Primas")
+    tipo_consumo = st.selectbox("Tipo de núcleo", ["Núcleo 3", "Núcleo 5"], key="consumo_tipo_nucleo")
+    fecha_consumo = st.date_input("Fecha", datetime.date.today(), key="consumo_fecha")
+    cantidades = {}
+    columnas = st.columns(3)
+    composicion = database.COMPOSICION_NUCLEOS[tipo_consumo]
+    for indice, (campo, etiqueta) in enumerate(composicion):
+        with columnas[indice % 3]:
+            cantidades[campo] = st.number_input(etiqueta, min_value=0.0, step=1.0, key=f"consumo_{campo}")
 
-    total_n3 = database.calcular_total_mezclado_nucleo_3(
-        carbonato, melaza_n3, ligno_n3, oxido_n3, yeso_n3, agua_n3
+    total_consumo = sum(cantidades.values())
+    st.metric("Total acumulado", f"{total_consumo:,.2f}")
+    observ_consumo = st.text_area("Observaciones", key="consumo_observaciones")
+    guardar_consumo = st.button(
+        f"💾 Guardar consumo {tipo_consumo}",
+        use_container_width=True,
+        key="guardar_consumo_dinamico",
     )
-    st.metric("Total mezclado", f"{total_n3:,.2f}")
-    guardar_n3 = st.button("💾 Guardar consumo Núcleo 3", use_container_width=True)
-    if guardar_n3:
-        database.guardar_consumo({
-            "mes": fecha_n3.strftime("%Y-%m"), "fecha": fecha_n3.isoformat(),
-            "tipo_nucleo": "Núcleo 3", "carbonato_calcio_kg": carbonato,
-            "dolomita_kg": 0, "melaza_kg": melaza_n3,
-            "lignosulfonato_kg": ligno_n3, "oxido_magnesio_kg": oxido_n3,
-            "yeso_kg": yeso_n3, "agua_l": agua_n3, "observaciones": observ_n3,
-        })
-        st.success("Consumo de Núcleo 3 guardado.")
+    if guardar_consumo:
+        datos_consumo = {
+            "mes": fecha_consumo.strftime("%Y-%m"),
+            "fecha": fecha_consumo.isoformat(),
+            "tipo_nucleo": tipo_consumo,
+            "carbonato_calcio_kg": cantidades.get("carbonato_calcio_kg", 0),
+            "dolomita_kg": cantidades.get("dolomita_kg", 0),
+            "melaza_kg": cantidades.get("melaza_kg", 0),
+            "lignosulfonato_kg": cantidades.get("lignosulfonato_kg", 0),
+            "oxido_magnesio_kg": cantidades.get("oxido_magnesio_kg", 0),
+            "yeso_kg": cantidades.get("yeso_kg", 0),
+            "agua_l": cantidades.get("agua_l", 0),
+            "observaciones": observ_consumo,
+        }
+        database.guardar_consumo(datos_consumo)
+        st.success(f"Consumo de {tipo_consumo} guardado.")
         st.rerun()
 
-    mes_n3 = st.text_input("Mes de resumen (AAAA-MM)", key="mes_n3")
-    consumos_n3 = database.listar_consumos(tipo_nucleo="Núcleo 3", mes=mes_n3 or None)
-    if consumos_n3:
-        df_n3 = pd.DataFrame(consumos_n3)
-        resumen_n3 = pd.DataFrame([{
-            "Carbonato de calcio kg": df_n3["carbonato_calcio_kg"].sum(),
-            "Melaza kg": df_n3["melaza_kg"].sum(),
-            "Lignosulfonato kg": df_n3["lignosulfonato_kg"].sum(),
-            "Óxido de magnesio kg": df_n3["oxido_magnesio_kg"].sum(),
-            "Yeso kg": df_n3["yeso_kg"].sum(), "Agua L": df_n3["agua_l"].sum(),
-        }]).T.reset_index()
-        resumen_n3.columns = ["Materia prima", "Total mensual"]
-        st.dataframe(resumen_n3, use_container_width=True, hide_index=True)
-        st.dataframe(df_n3, use_container_width=True, hide_index=True)
-        descargar_csv(df_n3, "consumo_nucleo_3.csv", "csv_consumo_n3")
+    mes_consumo = st.text_input("Mes de resumen (AAAA-MM)", key="consumo_mes_resumen")
+    consumos = database.listar_consumos(tipo_nucleo=tipo_consumo, mes=mes_consumo or None)
+    if consumos:
+        df_consumo = pd.DataFrame(consumos)
+        resumen = {}
+        for campo, etiqueta in composicion:
+            resumen[etiqueta] = df_consumo[campo].sum()
+        df_resumen = pd.DataFrame(resumen.items(), columns=["Materia prima", "Total mensual"])
+        st.dataframe(df_resumen, use_container_width=True, hide_index=True)
+        st.dataframe(df_consumo, use_container_width=True, hide_index=True)
+        descargar_csv(
+            df_consumo,
+            f"consumo_{tipo_consumo.lower().replace(' ', '_')}.csv",
+            "csv_consumo_dinamico",
+        )
     else:
-        st.info("No hay consumos de Núcleo 3 para el filtro seleccionado.")
-    seccion_eliminar("consumo_materias_primas", consumos_n3, "eliminar_n3")
-
-# Pestaña 3: Consumo Núcleo 5
-with pestañas[2]:
-    st.subheader("🧪 Consumo Núcleo 5")
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        fecha_n5 = st.date_input("Fecha", datetime.date.today(), key="fecha_n5")
-        dolomita_n5 = st.number_input("Dolomita (kg)", 0.0, step=1.0)
-        melaza_n5 = st.number_input("Melaza (kg)", 0.0, step=1.0)
-    with c2:
-        ligno_n5 = st.number_input("Lignosulfonato (kg)", 0.0, step=1.0)
-        oxido_n5 = st.number_input("Óxido de magnesio (kg)", 0.0, step=1.0)
-        yeso_n5 = st.number_input("Yeso (kg)", 0.0, step=1.0)
-    with c3:
-        agua_n5 = st.number_input("Agua (L)", 0.0, step=1.0)
-        observ_n5 = st.text_area("Observaciones", key="obs_n5")
-
-    total_n5 = database.calcular_total_mezclado_nucleo_5(
-        dolomita_n5, melaza_n5, ligno_n5, oxido_n5, yeso_n5, agua_n5
-    )
-    st.metric("Total mezclado", f"{total_n5:,.2f}")
-    guardar_n5 = st.button("💾 Guardar consumo Núcleo 5", use_container_width=True)
-    if guardar_n5:
-        database.guardar_consumo({
-            "mes": fecha_n5.strftime("%Y-%m"), "fecha": fecha_n5.isoformat(),
-            "tipo_nucleo": "Núcleo 5", "carbonato_calcio_kg": 0,
-            "dolomita_kg": dolomita_n5, "melaza_kg": melaza_n5,
-            "lignosulfonato_kg": ligno_n5, "oxido_magnesio_kg": oxido_n5,
-            "yeso_kg": yeso_n5, "agua_l": agua_n5, "observaciones": observ_n5,
-        })
-        st.success("Consumo de Núcleo 5 guardado.")
-        st.rerun()
-
-    mes_n5 = st.text_input("Mes de resumen (AAAA-MM)", key="mes_n5")
-    consumos_n5 = database.listar_consumos(tipo_nucleo="Núcleo 5", mes=mes_n5 or None)
-    if consumos_n5:
-        df_n5 = pd.DataFrame(consumos_n5)
-        resumen_n5 = pd.DataFrame([{
-            "Dolomita kg": df_n5["dolomita_kg"].sum(),
-            "Melaza kg": df_n5["melaza_kg"].sum(),
-            "Lignosulfonato kg": df_n5["lignosulfonato_kg"].sum(),
-            "Óxido de magnesio kg": df_n5["oxido_magnesio_kg"].sum(),
-            "Yeso kg": df_n5["yeso_kg"].sum(), "Agua L": df_n5["agua_l"].sum(),
-        }]).T.reset_index()
-        resumen_n5.columns = ["Materia prima", "Total mensual"]
-        st.dataframe(resumen_n5, use_container_width=True, hide_index=True)
-        st.dataframe(df_n5, use_container_width=True, hide_index=True)
-        descargar_csv(df_n5, "consumo_nucleo_5.csv", "csv_consumo_n5")
-    else:
-        st.info("No hay consumos de Núcleo 5 para el filtro seleccionado.")
-    seccion_eliminar("consumo_materias_primas", consumos_n5, "eliminar_n5")
+        st.info(f"No hay consumos de {tipo_consumo} para el filtro seleccionado.")
+    seccion_eliminar("consumo_materias_primas", consumos, "eliminar_consumo")
 
 # Pestaña 4: Producción
-with pestañas[3]:
+with pestañas[2]:
     st.subheader("⚙️ Producción del Turno – Granulación")
     c1, c2, c3 = st.columns(3)
     with c1:
@@ -345,9 +310,12 @@ with pestañas[3]:
 
     total_salida = database.calcular_total_salida(estandar, fino, grueso)
     rendimiento = (estandar / total_salida * 100) if total_salida else 0.0
-    m1, m2 = st.columns(2)
+    porcentajes_prod = database.calcular_porcentajes_produccion(estandar, fino, grueso)
+    m1, m2, m3, m4 = st.columns(4)
     m1.metric("Total salida (kg)", f"{total_salida:,.2f}")
-    m2.metric("% Rendimiento Estándar", f"{rendimiento:,.2f} %")
+    m2.metric("% Estándar", f"{porcentajes_prod['% Estándar']:,.2f} %")
+    m3.metric("% Fino", f"{porcentajes_prod['% Fino']:,.2f} %")
+    m4.metric("% Grueso", f"{porcentajes_prod['% Grueso']:,.2f} %")
 
     c4, c5 = st.columns(2)
     with c4:
@@ -386,6 +354,15 @@ with pestañas[3]:
     )
     if producciones:
         df_prod = pd.DataFrame(producciones).rename(columns={"num_formato": "N° de lote"})
+        for porcentaje, columna in (
+            ("% Estándar", "producto_estandar_kg"),
+            ("% Fino", "fino_kg"),
+            ("% Grueso", "grueso_kg"),
+        ):
+            total = df_prod["total_salida_kg"].replace(0, pd.NA)
+            df_prod[porcentaje] = (
+                df_prod[columna].astype(float).divide(total.astype(float)) * 100
+            ).fillna(0).round(2)
         t1, t2, t3 = st.columns(3)
         t1.metric("Total estándar", f"{df_prod['producto_estandar_kg'].sum():,.2f} kg")
         t2.metric("Total fino", f"{df_prod['fino_kg'].sum():,.2f} kg")

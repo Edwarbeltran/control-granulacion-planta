@@ -10,6 +10,25 @@ from sqlalchemy import create_engine, text
 DB_NAME = "granulacion_planta.db"
 DB_PATH = Path(__file__).resolve().parent / DB_NAME
 
+COMPOSICION_NUCLEOS = {
+    "Núcleo 3": [
+        ("carbonato_calcio_kg", "Carbonato de calcio (kg)"),
+        ("melaza_kg", "Melaza (kg)"),
+        ("lignosulfonato_kg", "Lignosulfonato (kg)"),
+        ("oxido_magnesio_kg", "Óxido de magnesio (kg)"),
+        ("yeso_kg", "Yeso (kg)"),
+        ("agua_l", "Agua (L)"),
+    ],
+    "Núcleo 5": [
+        ("dolomita_kg", "Dolomita (kg)"),
+        ("melaza_kg", "Melaza (kg)"),
+        ("lignosulfonato_kg", "Lignosulfonato (kg)"),
+        ("oxido_magnesio_kg", "Óxido de magnesio (kg)"),
+        ("yeso_kg", "Yeso (kg)"),
+        ("agua_l", "Agua (L)"),
+    ],
+}
+
 _pg_engine = None
 
 
@@ -76,6 +95,14 @@ def crear_tablas(db_path=None):
                     observaciones TEXT
                 )
             """))
+            connection.execute(text(
+                "ALTER TABLE recepciones_almacen "
+                "ADD COLUMN IF NOT EXISTS fecha_solicitud TEXT"
+            ))
+            connection.execute(text(
+                "ALTER TABLE recepciones_almacen "
+                "ADD COLUMN IF NOT EXISTS fecha_entrega TEXT"
+            ))
             connection.execute(text("""
                 CREATE TABLE IF NOT EXISTS consumo_materias_primas (
                     id BIGSERIAL PRIMARY KEY, mes TEXT NOT NULL, fecha TEXT NOT NULL,
@@ -135,6 +162,19 @@ def crear_tablas(db_path=None):
                 observaciones TEXT, firma_operador TEXT, firma_supervisor TEXT
             );
         """)
+        columnas = {
+            fila[1] for fila in connection.execute(
+                "PRAGMA table_info(recepciones_almacen)"
+            ).fetchall()
+        }
+        if "fecha_solicitud" not in columnas:
+            connection.execute(
+                "ALTER TABLE recepciones_almacen ADD COLUMN fecha_solicitud TEXT"
+            )
+        if "fecha_entrega" not in columnas:
+            connection.execute(
+                "ALTER TABLE recepciones_almacen ADD COLUMN fecha_entrega TEXT"
+            )
 
 
 def sembrar_datos_demo(db_path=None):
@@ -246,6 +286,34 @@ def calcular_diferencia_recepcion(cantidad_solicitada, cantidad_recibida):
     return float(cantidad_recibida) - float(cantidad_solicitada)
 
 
+def calcular_porcentajes_produccion(producto_estandar, fino, grueso):
+    """Calcula los porcentajes Estándar, Fino y Grueso sobre la salida total."""
+    estandar = float(producto_estandar)
+    fino = float(fino)
+    grueso = float(grueso)
+    total = estandar + fino + grueso
+    if total == 0:
+        return {"% Estándar": 0.0, "% Fino": 0.0, "% Grueso": 0.0}
+    return {
+        "% Estándar": estandar / total * 100,
+        "% Fino": fino / total * 100,
+        "% Grueso": grueso / total * 100,
+    }
+
+
+def calcular_dias_entrega(fecha_solicitud, fecha_entrega):
+    """Calcula días transcurridos entre solicitud y entrega."""
+    inicio = fecha_solicitud
+    fin = fecha_entrega
+    if isinstance(inicio, str):
+        from datetime import date
+        inicio = date.fromisoformat(inicio)
+    if isinstance(fin, str):
+        from datetime import date
+        fin = date.fromisoformat(fin)
+    return (fin - inicio).days
+
+
 def calcular_total_mezclado_nucleo_3(carbonato, melaza, lignosulfonato, oxido, yeso, agua):
     """Calcula el total mezclado registrado para el Núcleo 3."""
     return sum(float(valor) for valor in
@@ -259,14 +327,18 @@ def calcular_total_mezclado_nucleo_5(dolomita, melaza, lignosulfonato, oxido, ye
 
 
 def guardar_recepcion(datos, db_path=None):
+    datos = dict(datos)
+    datos.setdefault("fecha_solicitud", datos.get("fecha"))
+    datos.setdefault("fecha_entrega", datos.get("fecha"))
     with get_connection(db_path) as connection:
         sql = """INSERT INTO recepciones_almacen
             (num_formato, mes, fecha, turno, tipo_nucleo, materia_prima, unidad,
              cantidad_solicitada, cantidad_recibida, lote_remision, entrega_almacen,
-             recibe_granulacion, observaciones)
+             recibe_granulacion, observaciones, fecha_solicitud, fecha_entrega)
             VALUES (:num_formato, :mes, :fecha, :turno, :tipo_nucleo, :materia_prima,
                     :unidad, :cantidad_solicitada, :cantidad_recibida, :lote_remision,
-                    :entrega_almacen, :recibe_granulacion, :observaciones)"""
+                    :entrega_almacen, :recibe_granulacion, :observaciones,
+                    :fecha_solicitud, :fecha_entrega)"""
         connection.execute(text(sql), datos) if usar_postgresql(db_path) else connection.execute(sql, datos)
         if usar_postgresql(db_path):
             connection.commit()

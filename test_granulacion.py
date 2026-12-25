@@ -106,3 +106,23 @@ def test_filtrado_previo_a_exportar():
     )
 
     assert filtrados == [registros[0]]
+
+
+def test_porcentajes_produccion():
+    porcentajes = database.calcular_porcentajes_produccion(750, 85, 65)
+    assert porcentajes["% Estándar"] == pytest.approx(83.333333, abs=0.001)
+    assert porcentajes["% Fino"] == pytest.approx(9.444444, abs=0.001)
+    assert porcentajes["% Grueso"] == pytest.approx(7.222222, abs=0.001)
+
+
+def test_materias_primas_dinamicas_por_nucleo():
+    composicion_n3 = database.COMPOSICION_NUCLEOS["Núcleo 3"]
+    composicion_n5 = database.COMPOSICION_NUCLEOS["Núcleo 5"]
+
+    etiquetas_n3 = [etiqueta for _, etiqueta in composicion_n3]
+    etiquetas_n5 = [etiqueta for _, etiqueta in composicion_n5]
+
+    assert "Carbonato de calcio (kg)" in etiquetas_n3
+    assert "Dolomita (kg)" not in etiquetas_n3
+    assert "Dolomita (kg)" in etiquetas_n5
+    assert "Carbonato de calcio (kg)" not in etiquetas_n5
