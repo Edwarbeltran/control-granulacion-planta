@@ -341,3 +341,46 @@ def test_recepcion_actualiza_cantidad_recibida(db_temporal):
     )
     assert recibida["cantidad_recibida"] == 75
     assert recibida["estado"] == "Recibido"
+
+
+def test_sincronizar_historial_consumos_inserta_edita_elimina(db_temporal):
+    database.crear_tablas(db_temporal)
+    database.guardar_consumo({
+        "mes": "2026-12",
+        "fecha": "2026-12-20",
+        "tipo_nucleo": "Núcleo 3",
+        "carbonato_calcio_kg": 100,
+        "dolomita_kg": 0,
+        "melaza_kg": 20,
+        "lignosulfonato_kg": 5,
+        "oxido_magnesio_kg": 2,
+        "yeso_kg": 3,
+        "agua_l": 10,
+        "observaciones": "Original",
+    }, db_temporal)
+
+    original = database.listar_consumos(db_path=db_temporal)
+    editado = [dict(original[0])]
+    editado[0]["observaciones"] = "Editado"
+    editado.append({
+        "id": None,
+        "fecha": "2026-12-21",
+        "tipo_nucleo": "Núcleo 5",
+        "carbonato_calcio_kg": 0,
+        "dolomita_kg": 200,
+        "melaza_kg": 30,
+        "lignosulfonato_kg": 4,
+        "oxido_magnesio_kg": 2,
+        "yeso_kg": 5,
+        "agua_l": 15,
+        "observaciones": "Nueva fila",
+    })
+
+    database.sincronizar_historial_consumos(original, editado, db_temporal)
+    registros = database.listar_consumos(db_path=db_temporal)
+    assert len(registros) == 2
+    assert any(fila["observaciones"] == "Editado" for fila in registros)
+    assert any(fila["observaciones"] == "Nueva fila" for fila in registros)
+
+    database.sincronizar_historial_consumos(registros, [], db_temporal)
+    assert database.listar_consumos(db_path=db_temporal) == []

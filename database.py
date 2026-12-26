@@ -563,6 +563,122 @@ def guardar_consumo(datos, db_path=None):
             connection.commit()
 
 
+def sincronizar_historial_consumos(filas_originales, filas_editadas, db_path=None):
+    """Persiste altas, cambios y eliminaciones del historial de consumos."""
+    ids_originales = {
+        int(fila["id"]) for fila in filas_originales
+        if fila.get("id") is not None
+    }
+    ids_presentes = set()
+
+    campos_numericos = (
+        "carbonato_calcio_kg",
+        "dolomita_kg",
+        "melaza_kg",
+        "lignosulfonato_kg",
+        "oxido_magnesio_kg",
+        "yeso_kg",
+        "agua_l",
+    )
+
+    with get_connection(db_path) as connection:
+        for fila in filas_editadas:
+            datos = dict(fila)
+            fecha = str(datos.get("fecha") or "")
+            if len(fecha) < 7:
+                continue
+            tipo_nucleo = datos.get("tipo_nucleo")
+            if tipo_nucleo not in ("Núcleo 3", "Núcleo 5"):
+                continue
+
+            datos["mes"] = fecha[:7]
+            datos["observaciones"] = datos.get("observaciones") or ""
+            for campo in campos_numericos:
+                try:
+                    datos[campo] = float(datos.get(campo) or 0)
+                except (TypeError, ValueError):
+                    datos[campo] = 0.0
+
+            id_valor = datos.get("id")
+            try:
+                id_valor = int(id_valor) if id_valor not in (None, "") else None
+            except (TypeError, ValueError):
+                id_valor = None
+
+            if id_valor is not None:
+                ids_presentes.add(id_valor)
+                asignaciones = ", ".join(
+                    f"{campo} = :{campo}" for campo in (
+                        "mes", "fecha", "tipo_nucleo", *campos_numericos, "observaciones"
+                    )
+                )
+                parametros = {
+                    campo: datos.get(campo)
+                    for campo in ("mes", "fecha", "tipo_nucleo", *campos_numericos, "observaciones")
+                }
+                parametros["id"] = id_valor
+                if usar_postgresql(db_path):
+                    connection.execute(
+                        text(f"UPDATE consumo_materias_primas SET {asignaciones} WHERE id = :id"),
+                        parametros,
+                    )
+                else:
+                    asignaciones_sql = ", ".join(
+                        f"{campo} = ?" for campo in (
+                            "mes", "fecha", "tipo_nucleo", *campos_numericos, "observaciones"
+                        )
+                    )
+                    connection.execute(
+                        f"UPDATE consumo_materias_primas SET {asignaciones_sql} WHERE id = ?",
+                        [
+                            parametros[campo]
+                            for campo in ("mes", "fecha", "tipo_nucleo", *campos_numericos, "observaciones")
+                        ] + [id_valor],
+                    )
+            else:
+                if usar_postgresql(db_path):
+                    connection.execute(text("""
+                        INSERT INTO consumo_materias_primas
+                        (mes, fecha, tipo_nucleo, carbonato_calcio_kg, dolomita_kg,
+                         melaza_kg, lignosulfonato_kg, oxido_magnesio_kg, yeso_kg,
+                         agua_l, observaciones)
+                        VALUES (:mes, :fecha, :tipo_nucleo, :carbonato_calcio_kg,
+                                :dolomita_kg, :melaza_kg, :lignosulfonato_kg,
+                                :oxido_magnesio_kg, :yeso_kg, :agua_l, :observaciones)
+                    """), datos)
+                else:
+                    connection.execute("""
+                        INSERT INTO consumo_materias_primas
+                        (mes, fecha, tipo_nucleo, carbonato_calcio_kg, dolomita_kg,
+                         melaza_kg, lignosulfonato_kg, oxido_magnesio_kg, yeso_kg,
+                         agua_l, observaciones)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, [
+                        datos["mes"], datos["fecha"], datos["tipo_nucleo"],
+                        datos["carbonato_calcio_kg"], datos["dolomita_kg"],
+                        datos["melaza_kg"], datos["lignosulfonato_kg"],
+                        datos["oxido_magnesio_kg"], datos["yeso_kg"],
+                        datos["agua_l"], datos["observaciones"],
+                    ])
+
+        ids_eliminados = ids_originales - ids_presentes
+        for id_eliminado in ids_eliminados:
+            if usar_postgresql(db_path):
+                connection.execute(
+                    text("DELETE FROM consumo_materias_primas WHERE id = :id"),
+                    {"id": id_eliminado},
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM consumo_materias_primas WHERE id = ?",
+                    (id_eliminado,),
+                )
+        if usar_postgresql(db_path):
+            connection.commit()
+
+    return len(ids_presentes), len(ids_eliminados)
+
+
 def guardar_produccion(datos, db_path=None):
     with get_connection(db_path) as connection:
         sql = """INSERT INTO produccion_turno

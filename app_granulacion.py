@@ -415,52 +415,141 @@ with pestañas[1]:
         st.success("Consumo guardado.")
         st.rerun()
 
-    inicio, fin = rango_fechas("consumo_rango")
-    consumos = filtrar_fechas(database.listar_consumos(tipo_nucleo=tipo_consumo), inicio, fin)
-    if consumos:
-        df_consumo = pd.DataFrame(consumos)
-        tabla_interactiva_historica(
-            "consumo_materias_primas",
-            df_consumo,
-            "historial_consumo",
-            puede_editar,
+    st.divider()
+    st.subheader("📋 Historial de Consumos por Fecha (Tabla Interactiva)")
+    hf1, hf2 = st.columns(2)
+    with hf1:
+        inicio_historial, fin_historial = rango_fechas("historial_consumo_rango")
+    with hf2:
+        nucleo_historial = st.selectbox(
+            "Filtrar por núcleo",
+            ["Todos", "Núcleo 3", "Núcleo 5"],
+            key="historial_consumo_nucleo",
         )
-        df_formato_consumo = pd.DataFrame({
-            "Fecha": df_consumo["fecha"] if "fecha" in df_consumo else "",
-            "Núcleo": df_consumo["tipo_nucleo"] if "tipo_nucleo" in df_consumo else "",
-            "Carbonato de calcio (kg)": df_consumo["carbonato_calcio_kg"] if "carbonato_calcio_kg" in df_consumo else 0,
-            "Dolomita (kg)": df_consumo["dolomita_kg"] if "dolomita_kg" in df_consumo else 0,
-            "Melaza (kg)": df_consumo["melaza_kg"] if "melaza_kg" in df_consumo else 0,
-            "Lignosulfonato (kg)": df_consumo["lignosulfonato_kg"] if "lignosulfonato_kg" in df_consumo else 0,
-            "Óxido de magnesio (kg)": df_consumo["oxido_magnesio_kg"] if "oxido_magnesio_kg" in df_consumo else 0,
-            "Yeso (kg)": df_consumo["yeso_kg"] if "yeso_kg" in df_consumo else 0,
-            "Agua (L)": df_consumo["agua_l"] if "agua_l" in df_consumo else 0,
-            "Observaciones": df_consumo["observaciones"] if "observaciones" in df_consumo else "",
-        })
-        if len(df_formato_consumo):
-            columnas_consumo = list(df_formato_consumo.columns)
-            df_formato_consumo["Total"] = df_formato_consumo[
-                [c for c in columnas_consumo if c not in ("Fecha", "Núcleo", "Observaciones")]
-            ].sum(axis=1)
-        cd1, cd2 = st.columns(2)
-        with cd1:
-            st.download_button(
-                "📊 Descargar Formato Consumo en Excel (.xlsx)",
-                data=excel_bytes(df_formato_consumo),
-                file_name="formato_consumo_materias_primas.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                key="descarga_consumo_excel",
-            )
-        with cd2:
-            st.download_button(
-                "📄 Descargar Formato Consumo en PDF (No editable)",
-                data=pdf_bytes(df_formato_consumo, "FORMATO DE CONSUMO DE MATERIAS PRIMAS"),
-                file_name="formato_consumo_materias_primas.pdf",
-                mime="application/pdf",
-                key="descarga_consumo_pdf",
-            )
+
+    filtro_nucleo = None if nucleo_historial == "Todos" else nucleo_historial
+    consumos_historial = database.listar_consumos(tipo_nucleo=filtro_nucleo)
+    consumos_historial = filtrar_fechas(consumos_historial, inicio_historial, fin_historial)
+
+    if consumos_historial:
+        df_historial = pd.DataFrame(consumos_historial)
+    else:
+        df_historial = pd.DataFrame(columns=[
+            "id", "fecha", "tipo_nucleo", "carbonato_calcio_kg", "dolomita_kg",
+            "melaza_kg", "lignosulfonato_kg", "oxido_magnesio_kg", "yeso_kg",
+            "agua_l", "observaciones",
+        ])
+
+    columnas_historial = [
+        "id", "fecha", "tipo_nucleo", "carbonato_calcio_kg", "dolomita_kg",
+        "melaza_kg", "lignosulfonato_kg", "oxido_magnesio_kg", "yeso_kg",
+        "agua_l", "observaciones",
+    ]
+    df_historial = df_historial.reindex(columns=columnas_historial)
+    columnas_total = [
+        "carbonato_calcio_kg", "dolomita_kg", "melaza_kg",
+        "lignosulfonato_kg", "oxido_magnesio_kg", "yeso_kg", "agua_l",
+    ]
+    for columna in columnas_total:
+        df_historial[columna] = pd.to_numeric(df_historial[columna], errors="coerce").fillna(0)
+    df_historial["total_consumido"] = df_historial[columnas_total].sum(axis=1)
+
     if puede_editar:
-        eliminar_confirmado("consumo_materias_primas", consumos, "eliminar_consumo")
+        editor_columnas = [
+            "id", "fecha", "tipo_nucleo", "carbonato_calcio_kg", "dolomita_kg",
+            "melaza_kg", "lignosulfonato_kg", "oxido_magnesio_kg", "yeso_kg",
+            "agua_l", "total_consumido", "observaciones",
+        ]
+        df_editor = df_historial.reindex(columns=editor_columnas)
+        df_editado = st.data_editor(
+            df_editor,
+            num_rows="dynamic",
+            hide_index=True,
+            use_container_width=True,
+            disabled=["id", "total_consumido"],
+            column_config={
+                "tipo_nucleo": st.column_config.SelectboxColumn(
+                    "tipo_nucleo",
+                    options=["Núcleo 3", "Núcleo 5"],
+                ),
+                "fecha": st.column_config.TextColumn("fecha"),
+            },
+            key="editor_historial_consumos",
+        )
+
+        ids_originales = {
+            int(fila["id"]) for fila in df_historial.to_dict("records")
+            if fila.get("id") is not None
+        }
+        ids_editados = {
+            int(fila["id"]) for fila in df_editado.to_dict("records")
+            if fila.get("id") is not None
+            and pd.notna(fila.get("id"))
+        }
+        ids_borrados = ids_originales - ids_editados
+        confirmado_borrado = True
+        if ids_borrados:
+            confirmado_borrado = st.checkbox(
+                "⚠️ Confirmo la eliminación permanente de las filas seleccionadas",
+                key="confirmar_borrado_consumos",
+            )
+
+        if st.button(
+            "💾 Guardar cambios del historial en base de datos",
+            use_container_width=True,
+            disabled=not confirmado_borrado,
+            key="guardar_historial_consumos",
+        ):
+            filas_edicion = df_editado.drop(
+                columns=["total_consumido"], errors="ignore"
+            ).to_dict("records")
+            database.sincronizar_historial_consumos(
+                df_historial.to_dict("records"),
+                filas_edicion,
+            )
+            st.success("Historial de consumos actualizado.")
+            st.rerun()
+        df_exportacion = df_editado.copy()
+    else:
+        df_exportacion = df_historial[
+            [
+                "id", "fecha", "tipo_nucleo", "carbonato_calcio_kg", "dolomita_kg",
+                "melaza_kg", "lignosulfonato_kg", "oxido_magnesio_kg", "yeso_kg",
+                "agua_l", "total_consumido", "observaciones",
+            ]
+        ]
+        st.dataframe(df_exportacion, use_container_width=True, hide_index=True)
+
+    fila_totales = df_exportacion.copy()
+    if not fila_totales.empty:
+        total_dict = {"id": "TOTAL", "fecha": "", "tipo_nucleo": "", "observaciones": ""}
+        for columna in columnas_total + ["total_consumido"]:
+            if columna in fila_totales:
+                total_dict[columna] = pd.to_numeric(
+                    fila_totales[columna], errors="coerce"
+                ).fillna(0).sum()
+        fila_totales = pd.concat(
+            [fila_totales, pd.DataFrame([total_dict])],
+            ignore_index=True,
+        )
+
+    cd1, cd2 = st.columns(2)
+    with cd1:
+        st.download_button(
+            "📊 Descargar Historial de Consumo en Excel (.xlsx)",
+            data=excel_bytes(fila_totales),
+            file_name="historial_consumo_materias_primas.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="descarga_historial_consumo_excel",
+        )
+    with cd2:
+        st.download_button(
+            "📄 Descargar Historial de Consumo en PDF (No editable)",
+            data=pdf_bytes(fila_totales, "HISTORIAL DE CONSUMO DE MATERIAS PRIMAS"),
+            file_name="historial_consumo_materias_primas.pdf",
+            mime="application/pdf",
+            key="descarga_historial_consumo_pdf",
+        )
 
 # Pestaña Granulación
 with pestañas[2]:
