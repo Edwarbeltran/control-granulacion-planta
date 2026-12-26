@@ -6,6 +6,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 from fpdf import FPDF
 from openpyxl import Workbook
+import plotly.express as px
 
 import database
 
@@ -69,15 +70,6 @@ with st.sidebar:
         st.info("Modo solo lectura: los formularios y eliminaciones están bloqueados.")
 
     if puede_editar:
-        with st.expander("Agregar operador (modo edición)"):
-            codigo_operador = st.text_input("Código", key="nuevo_codigo_operador")
-            nombre_operador = st.text_input("Nombre completo", key="nuevo_nombre_operador")
-            area_operador = st.selectbox("Área", ["Granulación", "Molienda"], key="nueva_area_operador")
-            if st.button("Agregar operador"):
-                if codigo_operador.strip() and nombre_operador.strip():
-                    database.agregar_operador(codigo_operador.strip(), nombre_operador.strip(), area_operador)
-                    st.success("Operador agregado.")
-                    st.rerun()
         with st.expander("⚙️ Administración de Base de Datos"):
             confirmar_reinicio = st.checkbox(
                 "⚠️ Confirmo que quiero eliminar permanentemente todos los datos operativos",
@@ -433,7 +425,40 @@ with pestañas[1]:
             "historial_consumo",
             puede_editar,
         )
-        descargas_duales(df_consumo, "consumo_materias_primas", "consumo", "CONSUMO DE MATERIAS PRIMAS")
+        df_formato_consumo = pd.DataFrame({
+            "Fecha": df_consumo["fecha"] if "fecha" in df_consumo else "",
+            "Núcleo": df_consumo["tipo_nucleo"] if "tipo_nucleo" in df_consumo else "",
+            "Carbonato de calcio (kg)": df_consumo["carbonato_calcio_kg"] if "carbonato_calcio_kg" in df_consumo else 0,
+            "Dolomita (kg)": df_consumo["dolomita_kg"] if "dolomita_kg" in df_consumo else 0,
+            "Melaza (kg)": df_consumo["melaza_kg"] if "melaza_kg" in df_consumo else 0,
+            "Lignosulfonato (kg)": df_consumo["lignosulfonato_kg"] if "lignosulfonato_kg" in df_consumo else 0,
+            "Óxido de magnesio (kg)": df_consumo["oxido_magnesio_kg"] if "oxido_magnesio_kg" in df_consumo else 0,
+            "Yeso (kg)": df_consumo["yeso_kg"] if "yeso_kg" in df_consumo else 0,
+            "Agua (L)": df_consumo["agua_l"] if "agua_l" in df_consumo else 0,
+            "Observaciones": df_consumo["observaciones"] if "observaciones" in df_consumo else "",
+        })
+        if len(df_formato_consumo):
+            columnas_consumo = list(df_formato_consumo.columns)
+            df_formato_consumo["Total"] = df_formato_consumo[
+                [c for c in columnas_consumo if c not in ("Fecha", "Núcleo", "Observaciones")]
+            ].sum(axis=1)
+        cd1, cd2 = st.columns(2)
+        with cd1:
+            st.download_button(
+                "📊 Descargar Formato Consumo en Excel (.xlsx)",
+                data=excel_bytes(df_formato_consumo),
+                file_name="formato_consumo_materias_primas.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key="descarga_consumo_excel",
+            )
+        with cd2:
+            st.download_button(
+                "📄 Descargar Formato Consumo en PDF (No editable)",
+                data=pdf_bytes(df_formato_consumo, "FORMATO DE CONSUMO DE MATERIAS PRIMAS"),
+                file_name="formato_consumo_materias_primas.pdf",
+                mime="application/pdf",
+                key="descarga_consumo_pdf",
+            )
     if puede_editar:
         eliminar_confirmado("consumo_materias_primas", consumos, "eliminar_consumo")
 
@@ -504,21 +529,24 @@ with pestañas[3]:
     with c2:
         operador_m=st.selectbox("Operador",opciones,key="operador_molienda")
         materia_m=st.selectbox("Materia prima",[n for n,_,_ in database.MATERIAS_PRIMAS],key="materia_molienda")
-        entrada_m=st.number_input("Entrada (kg)",0.0,step=1.0,key="entrada_molienda")
+        kg_bruto_m=st.number_input("Kg Bruto",0.0,step=1.0,key="kg_bruto_molienda")
     with c3:
-        molido_m=st.number_input("Molido (kg)",0.0,step=1.0,key="molido_molienda")
+        kg_fino_m=st.number_input("Kg Fino",0.0,step=1.0,key="kg_fino_molienda")
+        big_bags_m=st.number_input("Cantidad de Big Bags",0,step=1,key="big_bags_molienda")
         hora_i_m=st.time_input("Hora Inicio Turno",datetime.time(6,0),key="hi_molienda")
         hora_f_m=st.time_input("Hora Fin Turno",datetime.time(14,0),key="hf_molienda")
     observ_m=st.text_area("Observaciones",key="observ_molienda")
-    merma_m,rend_m=database.calcular_merma_molienda(entrada_m,molido_m)
-    a,b=st.columns(2)
+    merma_m,pct_merma_m=database.calcular_merma_molienda(kg_bruto_m,kg_fino_m)
+    peso_promedio=database.calcular_peso_promedio_big_bag(kg_fino_m,big_bags_m)
+    a,b,c=st.columns(3)
     a.metric("Merma (kg)",f"{merma_m:,.2f}")
-    b.metric("% Rendimiento",f"{rend_m:,.2f}%")
+    b.metric("% Merma",f"{pct_merma_m:,.2f}%")
+    c.metric("Peso promedio / Big Bag (kg)",f"{peso_promedio:,.2f}")
     if puede_editar and st.button("💾 Guardar molienda",use_container_width=True,key="guardar_molienda"):
         database.guardar_molienda({"fecha":fecha_m.isoformat(),"turno":turno_m,"numero_lote":lote_m,
-            "operador":operador_m,"materia_prima":materia_m,"entrada_kg":entrada_m,"molido_kg":molido_m,
-            "merma_kg":merma_m,"rendimiento_pct":rend_m,"hora_inicio":hora_i_m.strftime("%H:%M"),
-            "hora_fin":hora_f_m.strftime("%H:%M"),"observaciones":observ_m})
+            "operador":operador_m,"materia_prima":materia_m,"entrada_kg":kg_bruto_m,"molido_kg":kg_fino_m,
+            "merma_kg":merma_m,"rendimiento_pct":pct_merma_m,"hora_inicio":hora_i_m.strftime("%H:%M"),
+            "hora_fin":hora_f_m.strftime("%H:%M"),"observaciones":observ_m,"big_bags":int(big_bags_m)})
         st.success("Producción de molienda guardada.")
         st.rerun()
     inicio,fin=rango_fechas("molienda_rango")
@@ -531,6 +559,19 @@ with pestañas[3]:
             "historial_molienda",
             puede_editar,
         )
+        df_grafico = pd.DataFrame([
+            {"Concepto": "Kg Bruto", "Kilogramos": df_molienda["entrada_kg"].sum()},
+            {"Concepto": "Kg Fino", "Kilogramos": df_molienda["molido_kg"].sum()},
+            {"Concepto": "Merma (kg)", "Kilogramos": df_molienda["merma_kg"].sum()},
+        ])
+        figura_molienda = px.bar(
+            df_grafico,
+            x="Concepto",
+            y="Kilogramos",
+            text="Kilogramos",
+            title="Comparación Kg Bruto, Kg Fino y Merma",
+        )
+        st.plotly_chart(figura_molienda, use_container_width=True)
         descargas_duales(df_molienda,"produccion_molienda","molienda","PRODUCCIÓN DE MOLIENDA")
     if puede_editar:
         eliminar_confirmado("produccion_molienda",molienda,"eliminar_molienda")

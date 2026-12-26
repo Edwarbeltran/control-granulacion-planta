@@ -165,21 +165,25 @@ def test_solicitud_multiple_guarda_varias_materias(db_temporal):
 
 
 def test_calculo_molienda():
-    merma, rendimiento = database.calcular_merma_molienda(1000, 920)
+    merma, porcentaje_merma = database.calcular_merma_molienda(1000, 920)
     assert merma == 80
-    assert rendimiento == pytest.approx(92)
+    assert porcentaje_merma == pytest.approx(8)
+    assert database.calcular_peso_promedio_big_bag(920, 10) == 92
+    assert database.calcular_peso_promedio_big_bag(920, 0) == 0
 
 
 def test_guardar_molienda(db_temporal):
     database.crear_tablas(db_temporal)
     database.guardar_molienda({
         "fecha": "2026-12-25", "turno": "Mañana", "numero_lote": "ML-001",
-        "operador": "OP-001 - Operador Ejemplo 1", "materia_prima": "Dolomita",
+        "operador": "EB - Edwar Beltrán", "materia_prima": "Dolomita",
         "entrada_kg": 1000, "molido_kg": 920, "merma_kg": 80,
-        "rendimiento_pct": 92, "hora_inicio": "06:00", "hora_fin": "14:00",
-        "observaciones": "Prueba",
+        "rendimiento_pct": 8, "hora_inicio": "06:00", "hora_fin": "14:00",
+        "observaciones": "Prueba", "big_bags": 10,
     }, db_temporal)
-    assert len(database.listar_molienda(db_temporal)) == 1
+    registros_molienda = database.listar_molienda(db_temporal)
+    assert len(registros_molienda) == 1
+    assert registros_molienda[0]["big_bags"] == 10
 
 
 def test_autenticacion_sha256(db_temporal):
@@ -256,7 +260,8 @@ def test_reiniciar_datos_operativos_no_borra_usuarios(db_temporal):
 
     assert database.listar_consumos(db_path=db_temporal) == []
     assert database.autenticar_usuario("admin", "admin123", db_temporal)["rol"] == "admin"
-    assert len(database.listar_operadores(db_path=db_temporal)) == 4
+    operadores = database.listar_operadores(db_path=db_temporal)
+    assert [item["nombre_completo"] for item in operadores] == ["Edwar Beltrán", "Luis Felipe"]
 
 
 def test_guardar_filas_editadas_actualiza_y_elimina(db_temporal):

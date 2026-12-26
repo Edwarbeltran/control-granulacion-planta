@@ -159,6 +159,10 @@ def crear_tablas(db_path=None):
                     hora_inicio TEXT NOT NULL, hora_fin TEXT NOT NULL, observaciones TEXT
                 )
             """))
+            connection.execute(text(
+                "ALTER TABLE produccion_molienda "
+                "ADD COLUMN IF NOT EXISTS big_bags INTEGER DEFAULT 0"
+            ))
             connection.execute(text("""
                 CREATE TABLE IF NOT EXISTS operadores (
                     id BIGSERIAL PRIMARY KEY, codigo TEXT UNIQUE NOT NULL,
@@ -209,7 +213,8 @@ def crear_tablas(db_path=None):
                 operador TEXT NOT NULL, materia_prima TEXT NOT NULL,
                 entrada_kg REAL NOT NULL, molido_kg REAL NOT NULL,
                 merma_kg REAL NOT NULL, rendimiento_pct REAL NOT NULL,
-                hora_inicio TEXT NOT NULL, hora_fin TEXT NOT NULL, observaciones TEXT
+                hora_inicio TEXT NOT NULL, hora_fin TEXT NOT NULL, observaciones TEXT,
+                big_bags INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS operadores (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, codigo TEXT UNIQUE NOT NULL,
@@ -241,6 +246,16 @@ def crear_tablas(db_path=None):
         if "solicitado_por" not in columnas:
             connection.execute(
                 "ALTER TABLE recepciones_almacen ADD COLUMN solicitado_por TEXT"
+            )
+        molienda_columnas = {
+            fila[1] for fila in connection.execute(
+                "PRAGMA table_info(produccion_molienda)"
+            ).fetchall()
+        }
+        if "big_bags" not in molienda_columnas:
+            connection.execute(
+                "ALTER TABLE produccion_molienda "
+                "ADD COLUMN big_bags INTEGER NOT NULL DEFAULT 0"
             )
 
 
@@ -372,11 +387,17 @@ def calcular_porcentajes_produccion(producto_estandar, fino, grueso):
 
 
 def calcular_merma_molienda(entrada_kg, molido_kg):
-    entrada = float(entrada_kg)
-    molido = float(molido_kg)
-    merma = entrada - molido
-    rendimiento = (molido / entrada * 100) if entrada else 0.0
-    return merma, rendimiento
+    kg_bruto = float(entrada_kg)
+    kg_fino = float(molido_kg)
+    merma = kg_bruto - kg_fino
+    porcentaje_merma = (merma / kg_bruto * 100) if kg_bruto else 0.0
+    return merma, porcentaje_merma
+
+
+def calcular_peso_promedio_big_bag(kg_fino, big_bags):
+    """Devuelve el peso promedio por Big Bag; cero si no hay empacado."""
+    cantidad = int(big_bags)
+    return float(kg_fino) / cantidad if cantidad > 0 else 0.0
 
 
 def calcular_saldo_almacen(recepciones, consumos):
@@ -566,15 +587,13 @@ def sembrar_operadores_y_usuarios(db_path=None):
                 ("admin", hashlib.sha256("admin123".encode()).hexdigest(), "admin"),
                 ("planta", hashlib.sha256("planta123".encode()).hexdigest(), "planta"),
             ]
-            if connection.execute(text("SELECT COUNT(*) FROM operadores")).scalar_one() == 0:
-                connection.execute(text("""INSERT INTO operadores
-                    (codigo, nombre_completo, area, activo)
-                    VALUES (:codigo, :nombre, :area, TRUE)"""), [
-                    {"codigo":"OP-001","nombre":"Operador Ejemplo 1","area":"Granulación"},
-                    {"codigo":"OP-002","nombre":"Operador Ejemplo 2","area":"Granulación"},
-                    {"codigo":"OP-003","nombre":"Operador Ejemplo 3","area":"Molienda"},
-                    {"codigo":"OP-004","nombre":"Operador Ejemplo 4","area":"Molienda"},
-                ])
+            connection.execute(text("DELETE FROM operadores"))
+            connection.execute(text("""INSERT INTO operadores
+                (codigo, nombre_completo, area, activo)
+                VALUES (:codigo, :nombre, :area, TRUE)"""), [
+                {"codigo":"EB","nombre":"Edwar Beltrán","area":"Granulación / Molienda"},
+                {"codigo":"LF","nombre":"Luis Felipe","area":"Granulación / Molienda"},
+            ])
             for username, password_hash, rol in usuarios:
                 connection.execute(text("""INSERT INTO usuarios (username, password_hash, rol)
                     VALUES (:username, :password_hash, :rol)
@@ -582,16 +601,14 @@ def sembrar_operadores_y_usuarios(db_path=None):
                     {"username":username, "password_hash":password_hash, "rol":rol})
             connection.commit()
         else:
-            if connection.execute("SELECT COUNT(*) FROM operadores").fetchone()[0] == 0:
-                connection.executemany(
-                    "INSERT INTO operadores (codigo, nombre_completo, area, activo) VALUES (?, ?, ?, 1)",
-                    [
-                        ("OP-001","Operador Ejemplo 1","Granulación"),
-                        ("OP-002","Operador Ejemplo 2","Granulación"),
-                        ("OP-003","Operador Ejemplo 3","Molienda"),
-                        ("OP-004","Operador Ejemplo 4","Molienda"),
-                    ],
-                )
+            connection.execute("DELETE FROM operadores")
+            connection.executemany(
+                "INSERT INTO operadores (codigo, nombre_completo, area, activo) VALUES (?, ?, ?, 1)",
+                [
+                    ("EB","Edwar Beltrán","Granulación / Molienda"),
+                    ("LF","Luis Felipe","Granulación / Molienda"),
+                ],
+            )
             usuarios = [
                 ("admin", hashlib.sha256("admin123".encode()).hexdigest(), "admin"),
                 ("planta", hashlib.sha256("planta123".encode()).hexdigest(), "planta"),
@@ -626,7 +643,10 @@ def listar_operadores(area=None, db_path=None):
         if usar_postgresql(db_path):
             if area:
                 filas = connection.execute(
-                    text("SELECT * FROM operadores WHERE activo=TRUE AND area=:area ORDER BY nombre_completo"),
+                    text("""SELECT * FROM operadores
+                            WHERE activo=TRUE
+                              AND (area=:area OR area='Todas' OR area='Granulación / Molienda')
+                            ORDER BY nombre_completo"""),
                     {"area": area},
                 ).mappings().all()
             else:
@@ -637,7 +657,7 @@ def listar_operadores(area=None, db_path=None):
         query = "SELECT * FROM operadores WHERE activo=1"
         params = []
         if area:
-            query += " AND area=?"
+            query += " AND (area=? OR area='Todas' OR area='Granulación / Molienda')"
             params.append(area)
         query += " ORDER BY nombre_completo"
         return [dict(fila) for fila in connection.execute(query, params).fetchall()]
@@ -660,12 +680,15 @@ def agregar_operador(codigo, nombre_completo, area, db_path=None):
 
 
 def guardar_molienda(datos, db_path=None):
+    datos = dict(datos)
+    datos.setdefault("big_bags", 0)
     with get_connection(db_path) as connection:
         sql = """INSERT INTO produccion_molienda
             (fecha, turno, numero_lote, operador, materia_prima, entrada_kg, molido_kg,
-             merma_kg, rendimiento_pct, hora_inicio, hora_fin, observaciones)
+             merma_kg, rendimiento_pct, hora_inicio, hora_fin, observaciones, big_bags)
             VALUES (:fecha, :turno, :numero_lote, :operador, :materia_prima, :entrada_kg,
-                    :molido_kg, :merma_kg, :rendimiento_pct, :hora_inicio, :hora_fin, :observaciones)"""
+                    :molido_kg, :merma_kg, :rendimiento_pct, :hora_inicio, :hora_fin,
+                    :observaciones, :big_bags)"""
         connection.execute(text(sql), datos) if usar_postgresql(db_path) else connection.execute(sql, datos)
         if usar_postgresql(db_path):
             connection.commit()
@@ -829,7 +852,7 @@ def guardar_filas_editadas(tabla, filas_originales, filas_editadas,
                 },
                 "produccion_molienda": {
                     "id","fecha","turno","numero_lote","operador","materia_prima","entrada_kg",
-                    "molido_kg","merma_kg","rendimiento_pct","hora_inicio","hora_fin","observaciones",
+                    "molido_kg","merma_kg","rendimiento_pct","hora_inicio","hora_fin","observaciones","big_bags",
                 },
             }
             valores = {
