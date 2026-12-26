@@ -156,13 +156,24 @@ def crear_tablas(db_path=None):
                     operador TEXT NOT NULL, materia_prima TEXT NOT NULL,
                     entrada_kg DOUBLE PRECISION NOT NULL, molido_kg DOUBLE PRECISION NOT NULL,
                     merma_kg DOUBLE PRECISION NOT NULL, rendimiento_pct DOUBLE PRECISION NOT NULL,
-                    hora_inicio TEXT NOT NULL, hora_fin TEXT NOT NULL, observaciones TEXT
+                    hora_inicio TEXT NOT NULL, hora_fin TEXT NOT NULL, observaciones TEXT,
+                    big_bags INTEGER DEFAULT 0, mineral_bruto TEXT,
+                    densidad_aparente DOUBLE PRECISION, malla_control TEXT
                 )
             """))
             connection.execute(text(
                 "ALTER TABLE produccion_molienda "
                 "ADD COLUMN IF NOT EXISTS big_bags INTEGER DEFAULT 0"
             ))
+            for columna in (
+                "mineral_bruto TEXT",
+                "densidad_aparente DOUBLE PRECISION",
+                "malla_control TEXT",
+            ):
+                connection.execute(text(
+                    f"ALTER TABLE produccion_molienda "
+                    f"ADD COLUMN IF NOT EXISTS {columna}"
+                ))
             connection.execute(text("""
                 CREATE TABLE IF NOT EXISTS operadores (
                     id BIGSERIAL PRIMARY KEY, codigo TEXT UNIQUE NOT NULL,
@@ -214,7 +225,8 @@ def crear_tablas(db_path=None):
                 entrada_kg REAL NOT NULL, molido_kg REAL NOT NULL,
                 merma_kg REAL NOT NULL, rendimiento_pct REAL NOT NULL,
                 hora_inicio TEXT NOT NULL, hora_fin TEXT NOT NULL, observaciones TEXT,
-                big_bags INTEGER NOT NULL DEFAULT 0
+                big_bags INTEGER NOT NULL DEFAULT 0,
+                mineral_bruto TEXT, densidad_aparente REAL, malla_control TEXT
             );
             CREATE TABLE IF NOT EXISTS operadores (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, codigo TEXT UNIQUE NOT NULL,
@@ -257,6 +269,16 @@ def crear_tablas(db_path=None):
                 "ALTER TABLE produccion_molienda "
                 "ADD COLUMN big_bags INTEGER NOT NULL DEFAULT 0"
             )
+        for columna, definicion in (
+            ("mineral_bruto", "TEXT"),
+            ("densidad_aparente", "REAL"),
+            ("malla_control", "TEXT"),
+        ):
+            if columna not in molienda_columnas:
+                connection.execute(
+                    f"ALTER TABLE produccion_molienda "
+                    f"ADD COLUMN {columna} {definicion}"
+                )
 
 
 def sembrar_datos_demo(db_path=None):
@@ -798,13 +820,17 @@ def agregar_operador(codigo, nombre_completo, area, db_path=None):
 def guardar_molienda(datos, db_path=None):
     datos = dict(datos)
     datos.setdefault("big_bags", 0)
+    datos.setdefault("mineral_bruto", datos.get("materia_prima", ""))
+    datos.setdefault("densidad_aparente", 0)
+    datos.setdefault("malla_control", "")
     with get_connection(db_path) as connection:
         sql = """INSERT INTO produccion_molienda
             (fecha, turno, numero_lote, operador, materia_prima, entrada_kg, molido_kg,
-             merma_kg, rendimiento_pct, hora_inicio, hora_fin, observaciones, big_bags)
+             merma_kg, rendimiento_pct, hora_inicio, hora_fin, observaciones, big_bags,
+             mineral_bruto, densidad_aparente, malla_control)
             VALUES (:fecha, :turno, :numero_lote, :operador, :materia_prima, :entrada_kg,
                     :molido_kg, :merma_kg, :rendimiento_pct, :hora_inicio, :hora_fin,
-                    :observaciones, :big_bags)"""
+                    :observaciones, :big_bags, :mineral_bruto, :densidad_aparente, :malla_control)"""
         connection.execute(text(sql), datos) if usar_postgresql(db_path) else connection.execute(sql, datos)
         if usar_postgresql(db_path):
             connection.commit()
@@ -817,6 +843,107 @@ def listar_molienda(db_path=None):
             filas = connection.execute(text(query)).mappings().all()
             return [dict(fila) for fila in filas]
         return [dict(fila) for fila in connection.execute(query).fetchall()]
+
+
+def sincronizar_historial_molienda(filas_originales, filas_editadas, db_path=None):
+    """Persiste altas, cambios y eliminaciones; recalcula merma y porcentaje."""
+    ids_originales = {
+        int(fila["id"]) for fila in filas_originales if fila.get("id") is not None
+    }
+    ids_presentes = set()
+    numericos = (
+        "kg_bruto", "kg_fino", "big_bags", "densidad_aparente",
+    )
+
+    with get_connection(db_path) as connection:
+        for fila in filas_editadas:
+            datos = dict(fila)
+            fecha = str(datos.get("fecha") or "")
+            if len(fecha) < 10:
+                continue
+            kg_bruto = float(datos.get("kg_bruto") or datos.get("entrada_kg") or 0)
+            kg_fino = float(datos.get("kg_fino") or datos.get("molido_kg") or 0)
+            merma, merma_pct = calcular_merma_molienda(kg_bruto, kg_fino)
+            big_bags = int(datos.get("big_bags") or 0)
+            datos.update({
+                "entrada_kg": kg_bruto,
+                "molido_kg": kg_fino,
+                "merma_kg": merma,
+                "rendimiento_pct": merma_pct,
+                "big_bags": big_bags,
+                "mineral_bruto": datos.get("mineral_bruto") or datos.get("materia_prima") or "",
+                "densidad_aparente": float(datos.get("densidad_aparente") or 0),
+                "malla_control": datos.get("malla_control") or "",
+                "numero_lote": datos.get("numero_lote") or datos.get("N° de lote") or "",
+                "observaciones": datos.get("observaciones") or "",
+                "turno": datos.get("turno") or "Mañana",
+                "operador": datos.get("operador") or "",
+            })
+
+            id_valor = datos.get("id")
+            try:
+                id_valor = int(id_valor) if id_valor not in (None, "") else None
+            except (TypeError, ValueError):
+                id_valor = None
+            campos = (
+                "fecha", "turno", "numero_lote", "operador", "mineral_bruto",
+                "entrada_kg", "molido_kg", "merma_kg", "rendimiento_pct",
+                "big_bags", "densidad_aparente", "malla_control",
+                "hora_inicio", "hora_fin", "observaciones",
+            )
+            parametros = {campo: datos.get(campo) for campo in campos}
+            if id_valor is not None:
+                ids_presentes.add(id_valor)
+                parametros["id"] = id_valor
+                if usar_postgresql(db_path):
+                    asignaciones = ", ".join(f"{campo} = :{campo}" for campo in campos)
+                    connection.execute(
+                        text(f"UPDATE produccion_molienda SET {asignaciones} WHERE id = :id"),
+                        parametros,
+                    )
+                else:
+                    asignaciones = ", ".join(f"{campo} = ?" for campo in campos)
+                    connection.execute(
+                        f"UPDATE produccion_molienda SET {asignaciones} WHERE id = ?",
+                        [parametros[campo] for campo in campos] + [id_valor],
+                    )
+            else:
+                parametros["materia_prima"] = datos.get("mineral_bruto") or datos.get("materia_prima") or ""
+                if usar_postgresql(db_path):
+                    connection.execute(text("""
+                        INSERT INTO produccion_molienda
+                        (fecha, turno, numero_lote, operador, materia_prima, entrada_kg, molido_kg,
+                         merma_kg, rendimiento_pct, hora_inicio, hora_fin, observaciones, big_bags,
+                         mineral_bruto, densidad_aparente, malla_control)
+                        VALUES (:fecha, :turno, :numero_lote, :operador, :materia_prima, :entrada_kg,
+                                :molido_kg, :merma_kg, :rendimiento_pct, :hora_inicio, :hora_fin,
+                                :observaciones, :big_bags, :mineral_bruto, :densidad_aparente, :malla_control)
+                    """), parametros)
+                else:
+                    connection.execute("""
+                        INSERT INTO produccion_molienda
+                        (fecha, turno, numero_lote, operador, materia_prima, entrada_kg, molido_kg,
+                         merma_kg, rendimiento_pct, hora_inicio, hora_fin, observaciones, big_bags,
+                         mineral_bruto, densidad_aparente, malla_control)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        parametros["fecha"], parametros["turno"], parametros["numero_lote"],
+                        parametros["operador"], parametros["materia_prima"], parametros["entrada_kg"],
+                        parametros["molido_kg"], parametros["merma_kg"], parametros["rendimiento_pct"],
+                        parametros["hora_inicio"], parametros["hora_fin"], parametros["observaciones"],
+                        parametros["big_bags"], parametros["mineral_bruto"],
+                        parametros["densidad_aparente"], parametros["malla_control"],
+                    ))
+
+        eliminados = ids_originales - ids_presentes
+        for id_eliminado in eliminados:
+            if usar_postgresql(db_path):
+                connection.execute(text("DELETE FROM produccion_molienda WHERE id = :id"), {"id": id_eliminado})
+            else:
+                connection.execute("DELETE FROM produccion_molienda WHERE id = ?", (id_eliminado,))
+        if usar_postgresql(db_path):
+            connection.commit()
+    return len(ids_presentes), len(ids_originales - ids_presentes)
 
 
 def listar_recepciones(mes=None, tipo_nucleo=None, db_path=None):
@@ -889,6 +1016,108 @@ def listar_produccion(db_path=None):
         else:
             rows = connection.execute(query).fetchall()
         return [dict(row) for row in rows]
+
+
+def sincronizar_historial_granulacion(filas_originales, filas_editadas, db_path=None):
+    """Persiste el historial de Granulación recalculando totales y porcentajes."""
+    ids_originales = {
+        int(fila["id"]) for fila in filas_originales if fila.get("id") is not None
+    }
+    ids_presentes = set()
+
+    with get_connection(db_path) as connection:
+        for fila in filas_editadas:
+            datos = dict(fila)
+            fecha = str(datos.get("fecha") or "")
+            if len(fecha) < 10:
+                continue
+            estandar = float(datos.get("producto_estandar_kg") or 0)
+            fino = float(datos.get("fino_kg") or 0)
+            grueso = float(datos.get("grueso_kg") or 0)
+            total = calcular_total_salida(estandar, fino, grueso)
+            porcentajes = calcular_porcentajes_produccion(estandar, fino, grueso)
+            datos.update({
+                "num_formato": datos.get("numero_lote") or datos.get("N° de lote") or datos.get("num_formato") or "",
+                "temp_quemador_c": float(datos.get("temp_quemador_c") or 0),
+                "producto_estandar_kg": estandar,
+                "fino_kg": fino,
+                "grueso_kg": grueso,
+                "total_salida_kg": total,
+                "observaciones": datos.get("observaciones") or "",
+                "hora_inicio": datos.get("hora_inicio") or "06:00",
+                "hora_fin": datos.get("hora_fin") or "14:00",
+                "operador": datos.get("operador") or "",
+                "tipo_nucleo": datos.get("tipo_nucleo") or "Núcleo 3",
+                "turno": datos.get("turno") or "Mañana",
+                "firma_operador": datos.get("firma_operador") or "",
+                "firma_supervisor": datos.get("firma_supervisor") or "",
+            })
+
+            id_valor = datos.get("id")
+            try:
+                id_valor = int(id_valor) if id_valor not in (None, "") else None
+            except (TypeError, ValueError):
+                id_valor = None
+            campos = (
+                "num_formato", "fecha", "turno", "tipo_nucleo", "operador",
+                "hora_inicio", "hora_fin", "temp_quemador_c",
+                "producto_estandar_kg", "fino_kg", "grueso_kg",
+                "total_salida_kg", "observaciones", "firma_operador", "firma_supervisor",
+            )
+            parametros = {campo: datos.get(campo) for campo in campos}
+            if id_valor is not None:
+                ids_presentes.add(id_valor)
+                parametros["id"] = id_valor
+                if usar_postgresql(db_path):
+                    asignaciones = ", ".join(f"{campo} = :{campo}" for campo in campos)
+                    connection.execute(
+                        text(f"UPDATE produccion_turno SET {asignaciones} WHERE id = :id"),
+                        parametros,
+                    )
+                else:
+                    asignaciones = ", ".join(f"{campo} = ?" for campo in campos)
+                    connection.execute(
+                        f"UPDATE produccion_turno SET {asignaciones} WHERE id = ?",
+                        [parametros[campo] for campo in campos] + [id_valor],
+                    )
+            else:
+                if usar_postgresql(db_path):
+                    connection.execute(text("""
+                        INSERT INTO produccion_turno
+                        (num_formato, fecha, turno, tipo_nucleo, operador, hora_inicio,
+                         hora_fin, temp_quemador_c, producto_estandar_kg, fino_kg, grueso_kg,
+                         total_salida_kg, observaciones, firma_operador, firma_supervisor)
+                        VALUES (:num_formato, :fecha, :turno, :tipo_nucleo, :operador,
+                                :hora_inicio, :hora_fin, :temp_quemador_c,
+                                :producto_estandar_kg, :fino_kg, :grueso_kg,
+                                :total_salida_kg, :observaciones, :firma_operador, :firma_supervisor)
+                    """), parametros)
+                else:
+                    connection.execute("""
+                        INSERT INTO produccion_turno
+                        (num_formato, fecha, turno, tipo_nucleo, operador, hora_inicio,
+                         hora_fin, temp_quemador_c, producto_estandar_kg, fino_kg, grueso_kg,
+                         total_salida_kg, observaciones, firma_operador, firma_supervisor)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        parametros["num_formato"], parametros["fecha"], parametros["turno"],
+                        parametros["tipo_nucleo"], parametros["operador"], parametros["hora_inicio"],
+                        parametros["hora_fin"], parametros["temp_quemador_c"],
+                        parametros["producto_estandar_kg"], parametros["fino_kg"],
+                        parametros["grueso_kg"], parametros["total_salida_kg"],
+                        parametros["observaciones"], parametros["firma_operador"],
+                        parametros["firma_supervisor"],
+                    ))
+
+        eliminados = ids_originales - ids_presentes
+        for id_eliminado in eliminados:
+            if usar_postgresql(db_path):
+                connection.execute(text("DELETE FROM produccion_turno WHERE id = :id"), {"id": id_eliminado})
+            else:
+                connection.execute("DELETE FROM produccion_turno WHERE id = ?", (id_eliminado,))
+        if usar_postgresql(db_path):
+            connection.commit()
+    return len(ids_presentes), len(ids_originales - ids_presentes)
 
 
 def reiniciar_datos_produccion(db_path=None):

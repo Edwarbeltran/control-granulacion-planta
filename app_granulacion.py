@@ -589,21 +589,123 @@ with pestañas[2]:
             "firma_operador":firma_operador,"firma_supervisor":firma_supervisor})
         st.success("Producción guardada.")
         st.rerun()
-    inicio,fin=rango_fechas("prod_rango")
-    producciones=filtrar_fechas(database.listar_produccion(),inicio,fin)
-    if producciones:
-        df_prod=pd.DataFrame(producciones).rename(columns={"num_formato":"N° de lote"})
-        for porcentaje,columna in (("% Estándar","producto_estandar_kg"),("% Fino","fino_kg"),("% Grueso","grueso_kg")):
-            df_prod[porcentaje]=(df_prod[columna]/df_prod["total_salida_kg"].replace(0,pd.NA)*100).fillna(0).round(2)
-        tabla_interactiva_historica(
-            "produccion_turno",
-            df_prod,
-            "historial_produccion",
-            puede_editar,
+    st.divider()
+    st.subheader("📋 Historial de Producción de Granulación (Tabla Interactiva)")
+    hf1, hf2, hf3 = st.columns(3)
+    with hf1:
+        inicio_prod, fin_prod = rango_fechas("historial_granulacion_rango")
+    with hf2:
+        turno_historial = st.selectbox(
+            "Turno",
+            ["Todos", "Mañana", "Tarde", "Noche"],
+            key="historial_granulacion_turno",
         )
-        descargas_duales(df_prod,"produccion_granulacion","prod_gran","PRODUCCIÓN DEL TURNO – GRANULACIÓN")
+    with hf3:
+        nucleo_historial = st.selectbox(
+            "Tipo de núcleo",
+            ["Todos", "Núcleo 3", "Núcleo 5"],
+            key="historial_granulacion_nucleo",
+        )
+
+    producciones = filtrar_fechas(database.listar_produccion(), inicio_prod, fin_prod)
+    if turno_historial != "Todos":
+        producciones = [r for r in producciones if r.get("turno") == turno_historial]
+    if nucleo_historial != "Todos":
+        producciones = [r for r in producciones if r.get("tipo_nucleo") == nucleo_historial]
+
+    columnas_gran = [
+        "id", "fecha", "turno", "numero_lote", "operador", "tipo_nucleo",
+        "temp_quemador_c", "producto_estandar_kg", "fino_kg", "grueso_kg",
+        "total_salida_kg", "pct_estandar", "pct_fino", "pct_grueso",
+        "hora_inicio", "hora_fin", "observaciones",
+    ]
+    if producciones:
+        df_gran = pd.DataFrame(producciones)
+    else:
+        df_gran = pd.DataFrame(columns=columnas_gran)
+    df_gran = df_gran.reindex(columns=[
+        "id", "fecha", "turno", "num_formato", "operador", "tipo_nucleo",
+        "temp_quemador_c", "producto_estandar_kg", "fino_kg", "grueso_kg",
+        "total_salida_kg", "hora_inicio", "hora_fin", "observaciones",
+    ]).rename(columns={"num_formato": "numero_lote"})
+    for columna in ["temp_quemador_c", "producto_estandar_kg", "fino_kg", "grueso_kg", "total_salida_kg"]:
+        df_gran[columna] = pd.to_numeric(df_gran[columna], errors="coerce").fillna(0)
+    df_gran["pct_estandar"] = 0.0
+    df_gran["pct_fino"] = 0.0
+    df_gran["pct_grueso"] = 0.0
+    for indice, fila in df_gran.iterrows():
+        pct_fila = database.calcular_porcentajes_produccion(
+            fila["producto_estandar_kg"], fila["fino_kg"], fila["grueso_kg"]
+        )
+        df_gran.loc[indice, "pct_estandar"] = pct_fila["% Estándar"]
+        df_gran.loc[indice, "pct_fino"] = pct_fila["% Fino"]
+        df_gran.loc[indice, "pct_grueso"] = pct_fila["% Grueso"]
+    df_gran = df_gran.reindex(columns=columnas_gran)
+
     if puede_editar:
-        eliminar_confirmado("produccion_turno",producciones,"eliminar_prod")
+        df_gran_editado = st.data_editor(
+            df_gran,
+            num_rows="dynamic",
+            hide_index=True,
+            use_container_width=True,
+            disabled=["id", "total_salida_kg", "pct_estandar", "pct_fino", "pct_grueso"],
+            key="editor_historial_granulacion",
+        )
+        originales = df_gran.to_dict("records")
+        ids_originales = {int(r["id"]) for r in originales if r.get("id") is not None}
+        ids_presentes = {
+            int(r["id"]) for r in df_gran_editado.to_dict("records")
+            if r.get("id") is not None and pd.notna(r.get("id"))
+        }
+        eliminados = ids_originales - ids_presentes
+        confirmado = not eliminados or st.checkbox(
+            "⚠️ Confirmo la eliminación permanente de las filas seleccionadas",
+            key="confirmar_granulacion_editor",
+        )
+        if st.button(
+            "💾 Guardar cambios del historial de Granulación",
+            use_container_width=True,
+            disabled=not confirmado,
+            key="guardar_historial_granulacion",
+        ):
+            filas = df_gran_editado.drop(
+                columns=["total_salida_kg", "pct_estandar", "pct_fino", "pct_grueso"],
+                errors="ignore",
+            ).to_dict("records")
+            database.sincronizar_historial_granulacion(originales, filas)
+            st.success("Historial de Granulación actualizado.")
+            st.rerun()
+        df_gran_exportar = df_gran_editado
+    else:
+        df_gran_exportar = df_gran
+        st.dataframe(df_gran_exportar, use_container_width=True, hide_index=True)
+
+    export_gran = df_gran_exportar.copy()
+    if not export_gran.empty:
+        fila_total = {"id": "TOTAL", "fecha": "", "turno": "", "numero_lote": "",
+                      "operador": "", "tipo_nucleo": "", "observaciones": ""}
+        for columna in ["temp_quemador_c", "producto_estandar_kg", "fino_kg", "grueso_kg",
+                        "total_salida_kg", "pct_estandar", "pct_fino", "pct_grueso"]:
+            if columna in export_gran:
+                fila_total[columna] = pd.to_numeric(export_gran[columna], errors="coerce").fillna(0).sum() if "pct_" not in columna else ""
+        export_gran = pd.concat([export_gran, pd.DataFrame([fila_total])], ignore_index=True)
+    cg1, cg2 = st.columns(2)
+    with cg1:
+        st.download_button(
+            "📊 Descargar Historial Granulación en Excel (.xlsx)",
+            data=excel_bytes(export_gran),
+            file_name="historial_produccion_granulacion.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="historial_granulacion_excel",
+        )
+    with cg2:
+        st.download_button(
+            "📄 Descargar Historial Granulación en PDF (No editable)",
+            data=pdf_bytes(export_gran, "HISTORIAL DE PRODUCCIÓN DE GRANULACIÓN"),
+            file_name="historial_produccion_granulacion.pdf",
+            mime="application/pdf",
+            key="historial_granulacion_pdf",
+        )
 
 # Pestaña Molienda
 with pestañas[3]:
@@ -638,32 +740,116 @@ with pestañas[3]:
             "hora_fin":hora_f_m.strftime("%H:%M"),"observaciones":observ_m,"big_bags":int(big_bags_m)})
         st.success("Producción de molienda guardada.")
         st.rerun()
-    inicio,fin=rango_fechas("molienda_rango")
-    molienda=filtrar_fechas(database.listar_molienda(),inicio,fin)
-    if molienda:
-        df_molienda=pd.DataFrame(molienda)
-        tabla_interactiva_historica(
-            "produccion_molienda",
-            df_molienda,
-            "historial_molienda",
-            puede_editar,
+    st.divider()
+    st.subheader("📋 Historial de Producción de Molienda (Tabla Interactiva)")
+    mh1, mh2 = st.columns(2)
+    with mh1:
+        inicio_mol, fin_mol = rango_fechas("historial_molienda_rango")
+    with mh2:
+        operador_historial = st.selectbox(
+            "Operador",
+            ["Todos", "Edwar Beltrán", "Luis Felipe"],
+            key="historial_molienda_operador",
         )
-        df_grafico = pd.DataFrame([
-            {"Concepto": "Kg Bruto", "Kilogramos": df_molienda["entrada_kg"].sum()},
-            {"Concepto": "Kg Fino", "Kilogramos": df_molienda["molido_kg"].sum()},
-            {"Concepto": "Merma (kg)", "Kilogramos": df_molienda["merma_kg"].sum()},
-        ])
-        figura_molienda = px.bar(
-            df_grafico,
-            x="Concepto",
-            y="Kilogramos",
-            text="Kilogramos",
-            title="Comparación Kg Bruto, Kg Fino y Merma",
-        )
-        st.plotly_chart(figura_molienda, use_container_width=True)
-        descargas_duales(df_molienda,"produccion_molienda","molienda","PRODUCCIÓN DE MOLIENDA")
+
+    molienda = filtrar_fechas(database.listar_molienda(), inicio_mol, fin_mol)
+    if operador_historial != "Todos":
+        molienda = [r for r in molienda if operador_historial in str(r.get("operador") or "")]
+
+    columnas_mol = [
+        "id", "fecha", "turno", "numero_lote", "operador", "mineral_bruto",
+        "kg_bruto", "kg_fino", "merma_kg", "merma_pct", "big_bags",
+        "densidad_aparente", "malla_control", "hora_inicio", "hora_fin",
+        "observaciones",
+    ]
+    df_mol = pd.DataFrame(molienda) if molienda else pd.DataFrame(columns=columnas_mol)
+    df_mol = df_mol.reindex(columns=[
+        "id", "fecha", "turno", "numero_lote", "operador", "mineral_bruto",
+        "entrada_kg", "molido_kg", "merma_kg", "rendimiento_pct", "big_bags",
+        "densidad_aparente", "malla_control", "hora_inicio", "hora_fin", "observaciones",
+    ]).rename(columns={"entrada_kg":"kg_bruto","molido_kg":"kg_fino","rendimiento_pct":"merma_pct"})
+    if "mineral_bruto" not in df_mol:
+        df_mol["mineral_bruto"] = ""
+    for columna in ["kg_bruto","kg_fino","merma_kg","merma_pct","big_bags","densidad_aparente"]:
+        df_mol[columna] = pd.to_numeric(df_mol[columna], errors="coerce").fillna(0)
+    for indice, fila in df_mol.iterrows():
+        merma, pct_merma = database.calcular_merma_molienda(fila["kg_bruto"], fila["kg_fino"])
+        df_mol.loc[indice, "merma_kg"] = merma
+        df_mol.loc[indice, "merma_pct"] = pct_merma
+    df_mol = df_mol.reindex(columns=columnas_mol)
+
     if puede_editar:
-        eliminar_confirmado("produccion_molienda",molienda,"eliminar_molienda")
+        df_mol_editado = st.data_editor(
+            df_mol,
+            num_rows="dynamic",
+            hide_index=True,
+            use_container_width=True,
+            disabled=["id", "merma_kg", "merma_pct"],
+            key="editor_historial_molienda",
+        )
+        originales_mol = df_mol.to_dict("records")
+        ids_originales_mol = {int(r["id"]) for r in originales_mol if r.get("id") is not None}
+        ids_presentes_mol = {
+            int(r["id"]) for r in df_mol_editado.to_dict("records")
+            if r.get("id") is not None and pd.notna(r.get("id"))
+        }
+        eliminados_mol = ids_originales_mol - ids_presentes_mol
+        confirmado_mol = not eliminados_mol or st.checkbox(
+            "⚠️ Confirmo la eliminación permanente de las filas seleccionadas",
+            key="confirmar_molienda_editor",
+        )
+        if st.button(
+            "💾 Guardar cambios del historial de Molienda",
+            use_container_width=True,
+            disabled=not confirmado_mol,
+            key="guardar_historial_molienda",
+        ):
+            filas_mol = df_mol_editado.drop(
+                columns=["merma_kg", "merma_pct"], errors="ignore"
+            ).to_dict("records")
+            database.sincronizar_historial_molienda(originales_mol, filas_mol)
+            st.success("Historial de Molienda actualizado.")
+            st.rerun()
+        df_mol_exportar = df_mol_editado
+    else:
+        df_mol_exportar = df_mol
+        st.dataframe(df_mol_exportar, use_container_width=True, hide_index=True)
+
+    df_grafico = pd.DataFrame([
+        {"Concepto": "Kg Bruto", "Kilogramos": pd.to_numeric(df_mol_exportar["kg_bruto"], errors="coerce").fillna(0).sum()},
+        {"Concepto": "Kg Fino", "Kilogramos": pd.to_numeric(df_mol_exportar["kg_fino"], errors="coerce").fillna(0).sum()},
+        {"Concepto": "Merma (kg)", "Kilogramos": pd.to_numeric(df_mol_exportar["merma_kg"], errors="coerce").fillna(0).sum()},
+    ])
+    figura_molienda = px.bar(
+        df_grafico, x="Concepto", y="Kilogramos", text="Kilogramos",
+        title="Comparación Kg Bruto, Kg Fino y Merma",
+    )
+    st.plotly_chart(figura_molienda, use_container_width=True)
+
+    export_mol = df_mol_exportar.copy()
+    if not export_mol.empty:
+        fila_total = {"id":"TOTAL","fecha":"","turno":"","numero_lote":"","operador":"","observaciones":""}
+        for columna in ["kg_bruto","kg_fino","merma_kg","merma_pct","big_bags","densidad_aparente"]:
+            if columna in export_mol:
+                fila_total[columna] = pd.to_numeric(export_mol[columna], errors="coerce").fillna(0).sum()
+        export_mol = pd.concat([export_mol, pd.DataFrame([fila_total])], ignore_index=True)
+    cm1, cm2 = st.columns(2)
+    with cm1:
+        st.download_button(
+            "📊 Descargar Historial Molienda en Excel (.xlsx)",
+            data=excel_bytes(export_mol),
+            file_name="historial_produccion_molienda.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="historial_molienda_excel",
+        )
+    with cm2:
+        st.download_button(
+            "📄 Descargar Historial Molienda en PDF (No editable)",
+            data=pdf_bytes(export_mol, "HISTORIAL DE PRODUCCIÓN DE MOLIENDA"),
+            file_name="historial_produccion_molienda.pdf",
+            mime="application/pdf",
+            key="historial_molienda_pdf",
+        )
 
 # Pestaña IA
 with pestañas[4]:

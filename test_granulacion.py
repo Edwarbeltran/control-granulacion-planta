@@ -384,3 +384,52 @@ def test_sincronizar_historial_consumos_inserta_edita_elimina(db_temporal):
 
     database.sincronizar_historial_consumos(registros, [], db_temporal)
     assert database.listar_consumos(db_path=db_temporal) == []
+
+
+def test_sincronizar_historial_molienda_recalcula_merma(db_temporal):
+    database.crear_tablas(db_temporal)
+    database.guardar_molienda({
+        "fecha":"2026-12-25","turno":"Mañana","numero_lote":"ML-100",
+        "operador":"Edwar Beltrán","materia_prima":"Dolomita",
+        "entrada_kg":1000,"molido_kg":920,"merma_kg":80,"rendimiento_pct":8,
+        "hora_inicio":"06:00","hora_fin":"14:00","observaciones":"Original",
+        "big_bags":10,"mineral_bruto":"Dolomita","densidad_aparente":1.2,
+        "malla_control":"100",
+    }, db_temporal)
+    original = database.listar_molienda(db_temporal)
+    editado = [dict(original[0])]
+    editado[0]["kg_bruto"] = 800
+    editado[0]["kg_fino"] = 760
+    editado[0]["merma_kg"] = 0
+    editado[0]["merma_pct"] = 0
+    editado[0]["numero_lote"] = "ML-101"
+
+    database.sincronizar_historial_molienda(original, editado, db_temporal)
+    registro = database.listar_molienda(db_temporal)[0]
+    assert registro["entrada_kg"] == 800
+    assert registro["molido_kg"] == 760
+    assert registro["merma_kg"] == 40
+    assert registro["rendimiento_pct"] == pytest.approx(5)
+
+
+def test_sincronizar_historial_granulacion_recalcula_totales(db_temporal):
+    database.crear_tablas(db_temporal)
+    database.guardar_produccion({
+        "num_formato":"PG-100","fecha":"2026-12-25","turno":"Mañana",
+        "tipo_nucleo":"Núcleo 3","operador":"Edwar Beltrán",
+        "hora_inicio":"06:00","hora_fin":"14:00","temp_quemador_c":680,
+        "producto_estandar_kg":750,"fino_kg":85,"grueso_kg":65,
+        "total_salida_kg":900,"observaciones":"Original",
+        "firma_operador":"","firma_supervisor":"",
+    }, db_temporal)
+    original = database.listar_produccion(db_temporal)
+    editado = [dict(original[0])]
+    editado[0]["numero_lote"] = "PG-101"
+    editado[0]["producto_estandar_kg"] = 800
+    editado[0]["fino_kg"] = 100
+    editado[0]["grueso_kg"] = 100
+
+    database.sincronizar_historial_granulacion(original, editado, db_temporal)
+    registro = database.listar_produccion(db_temporal)[0]
+    assert registro["total_salida_kg"] == 1000
+    assert registro["num_formato"] == "PG-101"
